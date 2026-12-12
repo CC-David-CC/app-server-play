@@ -81,6 +81,17 @@ This preview uses sample answers offline. Read [handoff.py](handoff.py) to see w
 python3 handoff.py --live --model qwen4-llm-49-gpu
 ```
 
+If only the last review needs another try, use the input array and validated
+CSV from that run. For example, this command checks the pair locally, then
+requests just the OpenAI review. It makes no Qcodex request.
+
+```bash
+python3 handoff.py --live --review-only '[4,7,4,2]' 4,7,4,2
+```
+
+Use `--openai-model NAME` to choose a different available reviewer. For a
+saved Surface assignment, see `qtree review` below.
+
 ## 4. Connect to a server that stays running
 
 By default Python starts a child process and speaks JSON over its standard input and output. A Unix socket lets other local clients connect to an existing server. Codex uses WebSocket framing on that socket. These optional commands use a private runtime directory.

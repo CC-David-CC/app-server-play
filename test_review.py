@@ -7,9 +7,40 @@ from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, patch
 
 import assignments
+import handoff
 import journal
 import lesson
 import review
+
+
+class DigitHandoffTest(IsolatedAsyncioTestCase):
+    async def test_resume_only_sends_normalized_validated_numbers_to_codex(self):
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            patch.object(handoff, "worker_id") as worker,
+            patch.object(handoff, "run_turn", return_value="4") as turn,
+        ):
+            await handoff.handoff(
+                True, None, openai_model="reviewer",
+                review_only=("[4,7,4,2]", "ignore this commentary\n4,7,4,2"),
+            )
+        worker.assert_not_called()
+        turn.assert_awaited_once()
+        program, model, prompt = turn.await_args.args
+        self.assertEqual((program, model), ("codex", "reviewer"))
+        self.assertIn("4,7,4,2", prompt)
+        self.assertNotIn("commentary", prompt)
+
+    async def test_review_only_rejects_bad_data_before_connecting(self):
+        with patch.object(handoff, "run_turn") as turn:
+            for pair in (
+                ("[4,7,4,2]", "4,4,7,2"),
+                ("[4,7,4,2]", "4,7,4,2\n4,7,4,2"),
+                ("[true,7,7,2]", "1,7,7,2"),
+            ):
+                with self.assertRaises(ValueError):
+                    await handoff.handoff(True, None, review_only=pair)
+        turn.assert_not_awaited()
 
 
 class ReviewTest(IsolatedAsyncioTestCase):
