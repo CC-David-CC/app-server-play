@@ -49,6 +49,7 @@ class Replicas:
         self.key, self.profile = key, profile
         self.budget, self.floor = budget, floor
         self.verify = verify
+        self.import_lru = os.getenv('PCC_IMPORT_LRU') == '1'
         check(profile in PROFILES and budget > 0 and floor >= 0)
         private(self.pool.lstat(), directory=True)
         self.index = self.pool / ".pcc-imports.sqlite"
@@ -84,7 +85,68 @@ class Replicas:
             db.execute("""CREATE TABLE IF NOT EXISTS pin(
                 job TEXT PRIMARY KEY, scope TEXT NOT NULL, original TEXT NOT NULL, name TEXT NOT NULL,
                 stamp TEXT NOT NULL, profile TEXT NOT NULL, tokens INTEGER NOT NULL, expires INTEGER NOT NULL)""")
+            if self.import_lru:
+                db.execute("CREATE TABLE IF NOT EXISTS accessed(scope TEXT PRIMARY KEY, used INTEGER NOT NULL)")
             yield db
+
+    def touch(self, db, scope):
+        if self.import_lru:
+            db.execute("INSERT OR REPLACE INTO accessed VALUES(?,?)", (scope, time.time_ns()))
+
+    def room(self, db, size, protected, *, commit=False):
+        """Called under both locks. Quotes are read-only. Only evict tracked immutable imports."""
+        if not self.import_lru:
+            return self.capacity(size)
+        check(type(size) is int and 0 < size <= self.budget)
+        paths = list(self.pool.glob("*.slot"))
+        required = max(sum(x.lstat().st_size for x in paths) + size - self.budget,
+                       self.floor + size - shutil.disk_usage(self.pool).free)
+        if required <= 0:
+            return {"fits": True}
+        keep = set(protected)
+        keep.update(r[0] for r in db.execute("SELECT DISTINCT scope FROM pin WHERE expires>?", (int(time.time()),)))
+        candidates = []
+        for scope, stamp, plan, used in db.execute("""
+                SELECT r.scope, r.version, r.plan, a.used FROM replica r
+                LEFT JOIN accessed a USING(scope) WHERE removed=0 AND version IS NOT NULL"""):
+            check(HEX.fullmatch(scope))
+            path = self.pool / (scope + ".slot")
+            try:
+                st = path.lstat()
+            except FileNotFoundError:
+                continue
+            private(st)
+            if stamp != version(st):
+                continue
+            data = json.loads(plan)
+            check(data["scope"] == scope)
+            if "delta" in data:
+                keep.add(data["delta"]["base_scope"])
+            candidates.append((used or st.st_mtime_ns, scope, path, stamp, st.st_size))
+        victims = []
+        for _, scope, path, stamp, amount in sorted(candidates):
+            if scope in keep:
+                continue
+            victims.append((scope, path, stamp))
+            required -= amount
+            if required <= 0:
+                break
+        check(required <= 0)
+        if commit:
+            for scope, path, stamp in victims:
+                check(version(path.lstat()) == stamp)
+                path.unlink()
+                db.execute("UPDATE replica SET removed=1 WHERE scope=? AND version=?", (scope, stamp))
+                db.execute("DELETE FROM accessed WHERE scope=?", (scope,))
+            return self.capacity(size)
+        return {"fits": True}
+
+    def preflight(self, plan):
+        size = plan["bytes"] + plan.get("delta", {}).get("full", 0)
+        if not self.import_lru:
+            return self.capacity(size)
+        with self.lock(), self.lock(pool=True), self.database() as db:
+            return self.room(db, size, {plan["scope"], plan.get("delta", {}).get("base_scope")})
 
     def local(self, scope):
         """Only the exact generation installed by this receiver may be consumed."""
@@ -193,9 +255,12 @@ class Replicas:
             if "delta" in p:
                 full = p["delta"]["full"]
                 check(size < full <= MAX)
-                self.capacity(size + full)
-            else:
-                self.capacity(size)
+            with self.lock(pool=True) as fd:
+                base_scope = p.get("delta", {}).get("base_scope")
+                self.room(db, size + p.get("delta", {}).get("full", 0), {scope, base_scope}, commit=True)
+                if self.import_lru:
+                    os.fsync(fd)
+                    db.commit()
             fd, name = tempfile.mkstemp(dir=self.pool, prefix=".pcc-incoming-")
             try:
                 with os.fdopen(fd, "w+b") as f:
@@ -221,6 +286,9 @@ class Replicas:
                     stamp = version(dest.lstat())
                     db.execute("INSERT INTO replica(scope,plan,version) VALUES (?,?,?)",
                                (scope, self.encode(p), stamp))
+                    self.touch(db, scope)
+                    if base_scope:
+                        self.touch(db, base_scope)
                     db.commit()
                 return {"accepted": True, "version": stamp}
             finally:
@@ -306,7 +374,7 @@ class Replicas:
                 check(version(info) == original and n == p["tokens"] and profile == p["profile"]
                       and info.st_size == p["bytes"])
                 check(not self.cache.max_idle or time.time() - info.st_mtime < self.cache.max_idle)
-                self.capacity(info.st_size)
+                self.room(db, info.st_size, {scope}, commit=True)
                 try:
                     with source.open("rb") as src, path.open("xb") as dst:
                         os.fchmod(dst.fileno(), 0o600)
@@ -321,6 +389,7 @@ class Replicas:
                 except BaseException:
                     path.unlink(missing_ok=True)
                     raise
+            self.touch(db, scope)
             db.execute("INSERT OR IGNORE INTO pin VALUES (?,?,?,?,?,?,?,?)",
                        (job,scope,original,name,version(path.lstat()),p["profile"],p["tokens"],p["expires"]))
             return {"protected":True}
@@ -367,7 +436,7 @@ class Replicas:
                     return self.export(p, handler)
                 result = self.source(p)
             elif op == "capacity":
-                result = self.capacity(p["bytes"] + p.get("delta", {}).get("full", 0))
+                result = self.preflight(p)
             else:
                 check(HEX.fullmatch(p["sha"]) and str(uuid.UUID(p["job"])) == p["job"])
                 if op == "receive":

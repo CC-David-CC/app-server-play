@@ -141,6 +141,38 @@ class TestTransfer(unittest.TestCase):
         self.path.unlink()
         self.assertFalse(self.service.state("status", self.p, stamp)["present"])
 
+    def test_bounded_import_lru(self):
+        self.service.import_lru = True
+        self.service.budget = 2 * len(self.data)
+        first = self.receive()
+        second = dict(self.p, scope=secrets.token_hex(32), job=str(uuid.uuid4()))
+        stamp = self.service.receive(second, io.BytesIO(self.data))["version"]
+        third = dict(self.p, scope=secrets.token_hex(32), job=str(uuid.uuid4()))
+        self.assertTrue(self.service.preflight(third)["fits"])
+        self.assertTrue(self.path.exists())
+        with self.service.database() as db:
+            self.service.touch(db, self.scope)
+        self.service.receive(third, io.BytesIO(self.data))
+        self.assertTrue(self.service.state("status",self.p,first)["present"])
+        self.assertFalse(self.service.state("status",second,stamp)["present"])
+        self.assertTrue(self.service.state("resolve",second,stamp)["accepted"])
+
+    def test_lru_preserves_pins_base_and_unknown_files(self):
+        self.service.import_lru = True
+        self.service.budget = 3 * len(self.data)
+        stamp = self.receive()
+        pin = dict(self.p, version=stamp, expires=int(time.time())+90)
+        self.service.pin(pin)
+        foreign = self.pool / (secrets.token_hex(32)+".slot")
+        foreign.write_bytes(self.data)
+        with self.assertRaises(ValueError):
+            self.service.preflight(dict(self.p,scope=secrets.token_hex(32)))
+        self.service.pin(pin,release=True)
+        with self.assertRaises(ValueError):
+            self.service.preflight(dict(self.p,bytes=2*len(self.data)))
+        self.assertTrue(self.path.exists())
+        self.assertEqual(foreign.read_bytes(),self.data)
+
     def test_space_limits_and_native_failure(self):
         self.service.floor = 1<<62
         with self.assertRaises(ValueError):

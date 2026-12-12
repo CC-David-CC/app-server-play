@@ -257,3 +257,25 @@ An operator with access to the private meter can also validate each
 signature and the corresponding posting under the original order ID.
 Keep private ledger exports off public Git hosts. Reopening results is
 free. New approvals can create new charges.
+
+### Optional eviction for imported checkpoints
+
+Set `PCC_IMPORT_LRU=1` in each reader sharing the same pool to let a new
+import or temporary reader pin reclaim older imports. The default keeps
+the earlier refusal behavior. The import and pool locks serialize
+admission. A capacity probe plans eviction without removing files.
+Actual admission checks the byte limit and free-space floor again.
+It can remove a cold copy before a later network failure, so a preview
+does not promise future residency.
+
+Only private, tracked imports matching their recorded file generations
+are candidates. Active pin sources, the base being reconstructed,
+parents of present changed-region copies, and other files are excluded.
+Import and pin use update recency in the private index. Existing entries
+start with their file modification times. A cache miss leaves the original
+payment receipt intact. The API must confirm presence separately before
+offering reuse. Get a new quote for a missing copy.
+
+To roll back, drain the readers, remove the setting and restart every
+reader on the pool. The optional recency table is ignored by older
+versions. No file reconstruction or database rollback is needed.
