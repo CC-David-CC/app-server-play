@@ -1,0 +1,162 @@
+# App Server Play · Number Lab
+
+Learn how to start Codex or Qcodex from Python, fork a conversation, and
+compare the answers from different workers. The `qtree` client adds a local
+conversation browser and explicit transfers between machines.
+
+Use Linux, Python 3.11 or later and Git for worktrees. The offline tests and
+handoff preview need no model or API key.
+
+```bash
+python3 -m unittest -q
+python3 handoff.py
+```
+
+For a live session, install and sign in to [Codex](https://github.com/openai/codex)
+or [Qcodex](https://github.com/CC-David-CC/codex/tree/qcodex/worker-placement/qcodex).
+WebOS-specific commands require Qcodex and a working WebOS account. Use
+`qcodex models --json` to check enabled groups before running a paid example.
+
+## Example fleet
+
+[fleet.example.toml](fleet.example.toml) gives sample client names, a relay
+and the processors that can read a particular synthetic checkpoint. The
+example is the fallback when no local file is installed. To customize it, run
+
+```bash
+mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/qtree"
+cp -n fleet.example.toml "${XDG_CONFIG_HOME:-$HOME/.config}/qtree/fleet.toml"
+```
+
+You can also set `QTREE_CONFIG` to the path of your own TOML file. List only
+trusted SSH aliases. Configure the addresses and identities in your own SSH
+config. A relay requires a working SSH connection from that relay to the target.
+Install qtree at both ends. The destination alias must match its hostname.
+No SSH connection runs on install. The GPU and CPU reader list describes an
+offline format test. Qcodex checks live service availability separately.
+
+## 1. Watch two real app servers start
+
+```bash
+python3 lesson.py codex --trace
+python3 lesson.py qcodex --trace
+python3 lesson.py qcodex --model qwen4-llm-49-gpu
+```
+
+These commands stop before sending a prompt. Check the **Provider**, **Model** and **Thread** lines. Each run opens its own temporary thread. Qcodex talks to the WebOS fleet through api.ksu.codes. Codex uses the OpenAI provider on this installation.
+
+Read [lesson.py](lesson.py) first. [transport.py](transport.py) handles the connection and message IDs.
+
+| What Python sends or receives | What it means |
+|---|---|
+| → `initialize` and ← reply | Introduce this app once per connection |
+| → `initialized` | Signal that the connection is ready |
+| → `thread/start` and ← reply | Choose a working directory and get a conversation ID and resolved model |
+| → `turn/start` and ← reply | Submit one prompt on the thread and get a turn ID |
+| ← `item/agentMessage/delta` | Display a piece of the answer |
+| ← `item/completed` | Collect a complete message |
+| ← `turn/completed` | Check whether the turn succeeded, failed or was interrupted |
+
+## 2. Try two turns in one thread
+
+The following examples send real prompts and can consume usage or CC. Use toy inputs. Tracing prints outgoing prompts. These examples use an empty temporary folder and request a read-only sandbox. The lesson declines server requests for extra capabilities.
+
+```bash
+python3 lesson.py qcodex --model qwen4-llm-49-gpu --trace \
+  --ask 'Convert [3,8,3,1] to CSV. No tools.' \
+  --ask 'Which digit appeared twice?'
+```
+
+Compare the single thread ID with the two turn IDs. To try OpenAI, use `python3 lesson.py codex --ask 'Convert [3,8,3,1] to CSV. No tools.'`
+
+## 3. Let Python manage a handoff
+
+```bash
+python3 handoff.py
+```
+
+This preview uses sample answers offline. Read [handoff.py](handoff.py) to see what moves between providers. In live mode OpenAI proposes four digits, Python validates and re-encodes them, then Qcodex formats them. Python checks the exact result. In an everyday app Python can handle CSV conversion directly. The point here is to make the messages easy to check.
+
+```bash
+python3 handoff.py --live --model qwen4-llm-49-gpu
+```
+
+## 4. Connect to a server that stays running
+
+By default Python starts a child process and speaks JSON over its standard input and output. A Unix socket lets other local clients connect to an existing server. Codex uses WebSocket framing on that socket. These optional commands use a private runtime directory.
+
+In one terminal run
+
+```bash
+mkdir -m 700 -p "${XDG_RUNTIME_DIR:?}/number-lab"
+qcodex app-server --listen "unix://$XDG_RUNTIME_DIR/number-lab/q.sock"
+```
+
+In a second terminal in this project run
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install 'websockets>=14,<17'
+.venv/bin/python lesson.py qcodex --socket "$XDG_RUNTIME_DIR/number-lab/q.sock" --trace
+```
+
+Repeat the last command. The server stays up while each client requests a new thread. Stop the server with Ctrl+C in the first terminal. For OpenAI use `codex` in both commands and a different socket filename.
+
+## 5. Think about the machines separately
+
+- The client machine runs the UI or Python controller.
+- The app-server machine owns its chats and runs local tools in the chosen directory. A thread fork copies conversation history. To edit independently, give the child its own Git branch and worktree.
+- An inference worker runs a model. Choosing `qwen4-llm-49-gpu` changes where Qwen processes a turn. The project stays on the app-server machine.
+- A Git server can exchange commits between clones. A second independent app server needs its own thread and enough task context to continue.
+
+Plain `/btw What tests are missing?` inherits the current model. On Qcodex, `/btw --gpu` and `/btw --cpu` select the corresponding processor on the same host when available. **Public CPU groups are in maintenance.** The new two-pass PCC handoff runs in the [checkpoint lab](research/README.md).
+
+## 6. Browse a conversation and fork it
+
+Run `./install.sh` to install the local `qtree` wrapper. It requires a configured Qcodex launcher. Run `qtree` or `qtree --root THREAD_UUID`.
+
+| Key | Action |
+|---|---|
+| Up, Down, Enter | Select a turn and read it |
+| i | Fetch usage, measured first replies and current thread disk copies |
+| f | Fork at the selected turn and ask a question |
+| g, c | Start a GPU or CPU side question when available |
+| m, d | Mark one answer and compare another with it |
+| w | Create a separate task branch and directory from the repository’s current committed HEAD |
+| r, q | Refresh or exit |
+
+Forking leaves the original thread intact. The Git worktree starts at the current commit even if you selected an earlier chat turn. These examples use read-only turns. Generation can spend CC. The optional legacy preparation experiment (`p`) is dormant while CPUs are offline. It can process the entire prompt again. Leave it off for direct checkpoint tests.
+
+Preview exactly which question and answer text would go to another machine with
+
+```bash
+qtree send surface13-8 THREAD_UUID TURN_UUID --model qwen4-llm-60-gpu --prompt 'Extract the batch number.'
+```
+
+Add `--send` to start a new paid thread on that machine. Use `--repo PATH --task NAME` together to give it a new Git worktree there. The destination needs its own login and clone. Review the selected text for sensitive data before sending. This transfers text over SSH. Running processes, model checkpoints, credentials and uncommitted files stay on the source.
+
+For a checkpoint transfer cost preview, use `qtree quote llm-60 r730 --bytes 5829874588`. This shows the one-time LAN fee separately from inference. `qtree send` is a text handoff and does not transfer a model checkpoint.
+
+See the [app-server protocol](https://learn.chatgpt.com/docs/app-server), [Git worktrees](https://git-scm.com/docs/git-worktree), [Qcodex commands](https://github.com/CC-David-CC/codex/blob/qcodex/worker-placement/qcodex/README.md) and [measured worker handoffs](https://github.com/CC-David-CC/WebOS/blob/webos/metered-inference/deploy/INFERENCE-PRICING.md).
+
+## Check temporary storage
+
+Run `qtree cache THREAD_UUID` to view a chat’s managed disk copies.
+In Qcodex, use `/cache` for this chat or `/cache clear` for a confirmation
+menu. Clearing keeps the transcript and named tips. A later reply can rebuild
+from available history and may cost additional input CC. A working copy in
+engine memory can still be reused. llm-49 and llm-60 GPUs report managed disk
+copies for new requests. Disk storage currently has no daily charge.
+
+Two separate lab commands give read-only estimates.
+
+```bash
+qtree storage --days 30
+qtree locate r730 --worker cpu --fixture branch
+```
+
+The storage example counts one parent and ten children. Change the hypothetical
+CC rates with `--parent-rate`, `--compact-rate` or `--full-rate`. The locator
+checks verified copies of the 128K synthetic exercise by SSH. It checks peers
+only on a local miss. Time estimates cover bytes on the wire only. Neither
+command moves data, prepares a worker or spends CC.

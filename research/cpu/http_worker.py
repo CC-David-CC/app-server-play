@@ -1,0 +1,147 @@
+"""Private loopback transport for one serial PCC session behind an authenticated tunnel."""
+
+import contextlib
+import hmac
+import json
+import select
+import threading
+import time
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = False
+
+    def get_request(self):
+        conn, addr = super().get_request()
+        conn.settimeout(30)
+        return conn, addr
+
+
+@contextlib.contextmanager
+def serve(session, port, credential):
+    import worker_meter
+
+    busy = threading.Lock()
+    key = b"Bearer " + credential.encode()
+    if len(credential) < 32:
+        raise ValueError("Missing private worker key")
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def reply(self, status, body):
+            output = json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(output)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(output)
+
+        def error(self, status):
+            return self.reply(
+                status,
+                dict(
+                    error=dict(
+                        type="checkpoint",
+                        code=str(status),
+                        message="Checkpoint request declined",
+                    )
+                ),
+            )
+
+        def do_POST(self):
+            try:
+                self.complete()
+            except (ConnectionError, TimeoutError):
+                self.close_connection = True
+
+        def complete(self):
+            auth = self.headers.get_all("Authorization", [])
+            if len(auth) != 1 or not hmac.compare_digest(auth[0].encode(), key):
+                return self.error(401)
+            if self.path not in ("/chat/completions", "/v1/chat/completions"):
+                return self.error(404)
+            sizes = self.headers.get_all("Content-Length", [])
+            if (
+                len(sizes) != 1
+                or not sizes[0].isascii()
+                or not sizes[0].isdigit()
+                or len(sizes[0]) > 9
+                or self.headers.get("Transfer-Encoding")
+                or self.headers.get_content_type() != "application/json"
+            ):
+                return self.error(400)
+            size = int(sizes[0])
+            if not 1 <= size <= 16 << 20:
+                return self.error(413)
+            data = self.rfile.read(size)
+            if len(data) != size:
+                return self.error(400)
+            if not busy.acquire(False):
+                return self.error(429)
+            try:
+                poll = select.poll()
+                poll.register(
+                    self.connection, select.POLLRDHUP | select.POLLHUP | select.POLLERR
+                )
+
+                def cancelled(_):
+                    return bool(poll.poll(0))
+
+                if cancelled(0):
+                    return
+                try:
+                    body = json.loads(data)
+                    if not isinstance(body, dict):
+                        raise ValueError("Invalid body")
+                    result = session.invoke(body, cancelled)
+                except worker_meter.InsufficientCredit:
+                    return self.error(402)
+                except LookupError:
+                    return self.error(409)
+                except (ValueError, TypeError, worker_meter.DuplicateExecution):
+                    return self.error(422)
+                except Exception:
+                    return self.error(503)
+                if cancelled(0) or result["reason"] == "cancelled":
+                    return
+                self.reply(
+                    200,
+                    dict(
+                        id="chatcmpl-" + uuid.uuid4().hex,
+                        created=int(time.time()),
+                        model=body["model"],
+                        object="chat.completion",
+                        choices=[
+                            dict(
+                                index=0,
+                                message=dict(
+                                    role="assistant", content=result["answer"]
+                                ),
+                                finish_reason=result["reason"],
+                            )
+                        ],
+                        usage=dict(
+                            prompt_tokens=result["inputs"],
+                            completion_tokens=result["outputs"],
+                            total_tokens=result["inputs"] + result["outputs"],
+                        ),
+                    ),
+                )
+            finally:
+                busy.release()
+
+    with Server(("127.0.0.1", port), Handler) as server:
+        thread = threading.Thread(
+            target=server.serve_forever, kwargs={"poll_interval": 0.1}
+        )
+        thread.start()
+        try:
+            yield server.server_port
+        finally:
+            server.shutdown()
+            thread.join()

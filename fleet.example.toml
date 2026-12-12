@@ -1,0 +1,15 @@
+# Local SSH aliases only. Keep SSH addresses, keys and API credentials outside this file.
+# The destination alias must match the name returned by hostname on that machine.
+clients = ["surface16-1", "surface16-2", "surface13-8"]
+
+# Optional relay for a client that can only reach another client through a third.
+[[relay]]
+source = "surface16-1"
+target = "surface13-8"
+via = "surface16-2"
+
+# Compatible readers for the synthetic CUDA checkpoint, independent of service availability.
+[readers]
+llm-60 = ["cpu", "gpu"]
+llm-49 = ["cpu", "gpu"]
+r730 = ["cpu"]
