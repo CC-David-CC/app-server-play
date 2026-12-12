@@ -8,6 +8,11 @@ source = "surface16-1"
 target = "surface13-8"
 via = "surface16-2"
 
+[[relay]]
+source = "surface13-8"
+target = "surface16-1"
+via = "surface16-2"
+
 # Compatible readers for the synthetic CUDA checkpoint, independent of service availability.
 [readers]
 llm-60 = ["cpu", "gpu"]

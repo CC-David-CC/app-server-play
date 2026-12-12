@@ -21,6 +21,8 @@ def journal(root=ROOT):
           CREATE TABLE IF NOT EXISTS preparation(
             parent TEXT, anchor TEXT, cpu TEXT, started INTEGER, state TEXT,
             child TEXT, turn TEXT, cc INTEGER, PRIMARY KEY(parent,anchor,cpu));
+          CREATE TABLE IF NOT EXISTS assignments(
+            job TEXT PRIMARY KEY, updated INTEGER NOT NULL, metadata TEXT NOT NULL);
         """)
         yield db
 

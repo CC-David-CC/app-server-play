@@ -4,13 +4,18 @@ import argparse
 import asyncio
 import curses
 import difflib
+import os
 import re
+import socket as network
 import subprocess
 import sys
 import textwrap
+import unicodedata
 from collections import defaultdict
 from pathlib import Path
+from uuid import UUID
 
+import fleet_config
 from cache_status import status as cache_status
 from fleet import QCODEX, ReceiptPending, branch, helper, read_thread, run, session
 from journal import active_controls, index, recommend, reconcile_preparations, summary, usage
@@ -211,16 +216,61 @@ def line(screen, y, s, style=0):
 
 
 def prompt(screen, label):
-    h, _ = screen.getmaxyx()
-    screen.move(h - 1, 0)
-    screen.clrtoeol()
-    line(screen, h - 1, label)
-    screen.refresh()
-    curses.echo()
-    try:
-        return screen.getstr(4096).decode().strip()
-    finally:
-        curses.noecho()
+    """Keep the full edit buffer when input scrolls past the last column."""
+    def cells(ch):
+        if unicodedata.combining(ch):
+            return 0
+        return 2 if unicodedata.east_asian_width(ch) in {"W", "F"} else 1
+
+    text, cursor = [], 0
+    while True:
+        h, w = screen.getmaxyx()
+        if w < 12 or h < 2:
+            raise ValueError("Widen the window to enter text")
+        before = label + "".join(text[:cursor])
+        start, pos = len(before), 0
+        while start and pos + cells(before[start - 1]) <= w - 3:
+            start -= 1
+            pos += cells(before[start])
+        view = ("…" if start else "") + before[start:]
+        pos += bool(start)
+        room = w - 1 - pos
+        for ch in text[cursor:]:
+            room -= cells(ch)
+            if room < 0:
+                break
+            view += ch
+        screen.move(h - 1, 0)
+        screen.clrtoeol()
+        line(screen, h - 1, view)
+        screen.move(h - 1, pos)
+        screen.refresh()
+        key = screen.get_wch()
+        if key in ("\n", "\r", curses.KEY_ENTER):
+            return "".join(text).strip()
+        if key == "\x1b":
+            return ""
+        if key in (curses.KEY_BACKSPACE, "\b", "\x7f") and cursor:
+            cursor -= 1
+            text.pop(cursor)
+        elif key == curses.KEY_DC and cursor < len(text):
+            text.pop(cursor)
+        elif key == curses.KEY_LEFT:
+            cursor = max(0, cursor - 1)
+        elif key == curses.KEY_RIGHT:
+            cursor = min(len(text), cursor + 1)
+        elif key in (curses.KEY_HOME, "\x01"):
+            cursor = 0
+        elif key in (curses.KEY_END, "\x05"):
+            cursor = len(text)
+        elif key == "\x15":
+            del text[:cursor]
+            cursor = 0
+        elif isinstance(key, str) and key.isprintable():
+            if len(text) >= 4096:
+                raise ValueError("Question exceeds 4,096 characters. Nothing sent.")
+            text.insert(cursor, key)
+            cursor += 1
 
 
 def detail(screen, s):
@@ -281,6 +331,61 @@ def launch_preparation(parent, turn, args, socket):
     return path
 
 
+async def assign(screen, thread, turn):
+    from portable import FLEET, display, jobs, prepare, submit
+
+    if turn["status"] != "completed":
+        raise ValueError("Choose a completed answer to send")
+    targets = sorted(FLEET.clients - {network.gethostname()})
+    target = prompt(screen, "Destination " + " / ".join(targets) + " > ")
+    if not target:
+        return
+    if target not in targets:
+        raise ValueError("Choose one of the configured destination names")
+    models = [entry["id"] for entry in await helper("models", "--json")
+              if entry["id"].endswith("-gpu")]
+    model = prompt(screen, "GPU host " + " / ".join(m[6:-4] for m in models) + " > ")
+    if not model:
+        return
+    model = "qwen4-" + model + "-gpu"
+    if model not in models:
+        raise ValueError("Choose an available GPU host")
+    question = prompt(screen, "Question for the other Surface (empty cancels) > ")
+    if not question:
+        return
+    repo = prompt(screen, "Destination clone path (empty for a scratch folder) > ") or None
+    task = prompt(screen, "New task name (empty cancels) > ") if repo else None
+    if repo and not task:
+        return
+    data = prepare(thread, [turn["id"]], target, model, question, repo, task)
+    selected = data["selection"][0]
+    path = f"{repo} · task/{task}" if repo else "Private scratch directory"
+    detail(screen, f"{target} · {model} · read-only · paid\n{path}\n\n"
+           f"Selected question\n{selected['question']}\n\nSelected reply\n{selected['answer']}"
+           f"\n\nNew question\n{question}\n\nPress q to review the confirmation.")
+    if prompt(screen, f"Send to {target} and spend CC? [y/N] ") == "y":
+        line(screen, screen.getmaxyx()[0] - 1, "Assignment " + jobs.identity(data)["job"])
+        screen.refresh()
+        detail(screen, display(await submit(data)))
+
+
+async def view_jobs(screen):
+    from portable import describe, display, jobs, result
+
+    rows = jobs.recent()
+    if not rows:
+        detail(screen, "No assignments on this Surface. Press s to send a selected turn.")
+        return
+    detail(screen, "Recent assignments on " + network.gethostname()
+           + "\nPress q, then type a number to retrieve its result.\n\n"
+           + "\n".join(f"{i}. {describe(row)}" for i, row in enumerate(rows, 1)))
+    number = prompt(screen, "Read result number (empty cancels) > ")
+    if number:
+        if not number.isdecimal() or not 1 <= int(number) <= len(rows):
+            raise ValueError("Choose a listed number")
+        detail(screen, display(await result(rows[int(number) - 1]["job"])))
+
+
 async def ui(screen, c, root, rows, socket=None, issues=None, cpu_host=None):
     pos = 0
     marked = None
@@ -295,13 +400,13 @@ async def ui(screen, c, root, rows, socket=None, issues=None, cpu_host=None):
         line(
             screen,
             0,
-            "Qcodex    ↑↓ select   Enter read   i usage + cache   m mark   d compare   r refresh   q quit",
+            f"Qcodex · {network.gethostname()}   ↑↓ select   Enter read   i cache   m mark   d compare   r refresh   q quit",
             curses.A_BOLD,
         )
         line(
             screen,
             1,
-            f"f fork   c CPU {cpu_host or ''}   g GPU   w worktree   p local /btw   P warm c   ! issues",
+            f"f fork  c CPU {cpu_host or ''}  g GPU  s send  j jobs  w worktree  p /btw  P warm c  ! issues",
         )
         size = max(1, h - 6)
         first = max(0, min(pos - size // 2, len(rows) - size))
@@ -337,6 +442,10 @@ async def ui(screen, c, root, rows, socket=None, issues=None, cpu_host=None):
             ),
         )
         try:
+            if key == ord("s"):
+                await assign(screen, t, v)
+            if key == ord("j"):
+                await view_jobs(screen)
             if key == ord("!") and issues:
                 detail(screen, "\n\n".join(issues))
             if key in (10, curses.KEY_ENTER):
@@ -453,6 +562,7 @@ async def ui(screen, c, root, rows, socket=None, issues=None, cpu_host=None):
                 rows = await load(c, root, issues)
         except (
             ValueError,
+            LookupError,
             RuntimeError,
             OSError,
             subprocess.CalledProcessError,
@@ -481,15 +591,47 @@ async def main(args):
             curses.endwin()
 
 
+def remote_browser(options):
+    # Pass only browser options. The remote qtree keeps its own cwd, credentials,
+    # sockets and journal. There is no shell command or prompt argument here.
+    if options.expect_host:
+        raise ValueError("Nested browser destinations are not supported")
+    args = ["--expect-host", options.on]
+    if options.root:
+        args.extend(["--root", str(UUID(options.root))])
+    if options.cpu:
+        args.extend(["--cpu", options.cpu])
+    if options.socket:
+        if not Path(options.socket).is_absolute() or not options.socket.isprintable():
+            raise ValueError("Provide an absolute socket path on the remote Surface")
+        args.extend(["--socket", options.socket])
+    if options.list:
+        args.append("--list")
+    elif not (sys.stdin.isatty() and sys.stdout.isatty()):
+        raise ValueError("Use a terminal for the interactive tree or pass --list")
+    return fleet_config.load().ssh(network.gethostname(), options.on, args,
+                                   interactive=not options.list)
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--on", metavar="SURFACE", help="Open the tree on the Surface holding the original chat")
+    p.add_argument("--expect-host", help=argparse.SUPPRESS)
     p.add_argument("--root")
     p.add_argument("--cpu", metavar="HOST", help="Select a previously copied checkpoint for c and Shift+P")
     p.add_argument("--list", action="store_true")
     p.add_argument("--socket")
     options = p.parse_args()
+    if options.expect_host and options.expect_host != network.gethostname():
+        p.error("Unexpected destination Surface")
     if options.cpu is not None:
         if not options.root:
             p.error("--cpu requires the explicit source chat --root THREAD")
         cpu_group(options.cpu)
+    if options.on:
+        try:
+            command = remote_browser(options)
+        except ValueError as exc:
+            p.error(str(exc))
+        os.execvp(command[0], command)
     asyncio.run(main(options))

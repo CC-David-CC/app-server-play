@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
+import shlex
 import tomllib
 
 EXAMPLE = Path(__file__).with_name("fleet.example.toml")
@@ -15,6 +16,22 @@ class Fleet:
     clients: frozenset[str]
     relays: dict[tuple[str, str], str]
     readers: dict[str, frozenset[str]]
+
+    def ssh(self, origin, target, arguments, *, interactive=False):
+        """Run only the installed qtree. A relay uses its own SSH credentials."""
+        if origin not in self.clients or target not in self.clients or origin == target:
+            raise ValueError("Choose another configured Surface")
+        ssh = [
+            "ssh", "-t" if interactive else "-T", "-o", "BatchMode=yes",
+            "-o", "StrictHostKeyChecking=yes", "-o", "ForwardAgent=no",
+            "-o", "ConnectTimeout=10",
+        ]
+        remote = 'exec "$HOME/.local/bin/qtree" ' + shlex.join(arguments)
+        command = [*ssh, target, remote]
+        relay = self.relays.get((origin, target))
+        if relay:
+            command = [*ssh, relay, "exec " + shlex.join(command)]
+        return command
 
 
 def names(values):

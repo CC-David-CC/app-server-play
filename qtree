@@ -4,12 +4,12 @@ base=$(dirname "$(readlink -f "$0")")
 export PATH="$HOME/.local/bin:$PATH"
 umask 077
 case "${1-}" in
+    on) shift; exec python3 "$base/workspace.py" --on "$@" ;;
     cache) shift; exec python3 "$base/cache_status.py" "$@" ;;
     locate) shift; exec python3 "$base/location.py" "$@" ;;
     storage) shift; exec python3 "$base/storage_quote.py" "$@" ;;
     quote) shift; exec python3 "$base/move_quote.py" "$@" ;;
     warm) shift; exec python3 "$base/warm.py" "$@" ;;
-    send) shift; exec python3 "$base/portable.py" "$@" ;;
-    receive) exec python3 "$base/portable.py" receive ;;
+    send|jobs|result|receive|_assignment) exec python3 "$base/portable.py" "$@" ;;
     *) exec python3 "$base/workspace.py" "$@" ;;
 esac

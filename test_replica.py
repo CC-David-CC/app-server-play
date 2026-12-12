@@ -3,7 +3,7 @@ import hashlib
 import hmac
 import io
 import json
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from http.client import HTTPConnection
 from pathlib import Path
 import secrets
@@ -134,7 +134,7 @@ class TestTransfer(unittest.TestCase):
         self.assertTrue(post("receive",self.p,self.data)["accepted"])
         self.assertTrue(post("resolve",self.p)["accepted"])
         src = "b"*64
-        with sqlite3.connect(self.cache.catalogs[0]) as db:
+        with closing(sqlite3.connect(self.cache.catalogs[0])) as db, db:
             db.execute("create table copy(scope,kind,content,tokens)")
             db.execute("insert into copy values (?,'automatic',?,137)",(src,src))
         file = self.pool/(src+".slot")

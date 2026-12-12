@@ -121,6 +121,8 @@ Run `./install.sh` to install the local `qtree` wrapper. It requires a configure
 | i | Fetch usage, measured first replies and current thread disk copies |
 | f | Fork at the selected turn and ask a question |
 | g, c | Start a separate GPU or CPU side question |
+| s | Preview one selected turn and send it to another Surface after confirmation |
+| j | List recent assignments and retrieve the saved result and charge |
 | p | Review preparation for terminal /btw or the read-only app-server exercise |
 | Shift+P | Review preparation for saved CPU branches from this terminal GPU turn |
 | m, d | Mark one answer and compare another with it |
@@ -164,13 +166,76 @@ profile may require new work. The receipt confirms how much was reused.
 If you supply an existing socket for a slow worker, start that Qcodex server
 with `--timeout 915` to allow for the first reply.
 
-Preview exactly which question and answer text would go to another machine with
+### Pick up a chat from another Surface
+
+Run this on surface13-8 to open the tree that lives on surface16-1.
+
+```bash
+qtree on surface16-1 --root THREAD_UUID
+```
+
+The heading identifies the Surface running the app server. Keyboard input
+and display go over SSH. The chat ID, project, account, receipt journal and
+worker selection stay on the hosting Surface. Press **f** on an older answer
+to continue it on a new branch. You can use **c** on a compatible GPU turn.
+Press **w** to create a worktree on the hosting Surface. Add `--list` for a
+read-only listing or `--socket /absolute/path` to use an existing socket on
+that host. Opening the tree spends no CC.
+
+The example configuration routes both directions between surface13-8 and
+surface16-1 through surface16-2. Both SSH hops require working credentials
+and known host keys. Use only trusted relays because they handle the
+terminal session. The controller disables agent forwarding. If you already
+have a private configuration, add the reverse relay there if needed.
+
+### Give a task to a different Surface
+
+Press **s** on one completed turn, choose a destination and a GPU, type the
+new question and optionally supply the absolute path to an existing clone.
+Review the selected text, then confirm with **y**. The receiving app server
+starts a separate read-only Qcodex thread. A fresh text handoff needs a GPU
+because the CPU service requires a compatible saved parent. Generation uses
+the destination's WebOS account. A fresh thread can incur the full input
+charge.
+
+For example, from surface13-8 open the tree on surface16-1, then press
+**s** to assign a question to surface16-2. Press **j** in that same tree
+to check for the answer. To open the resulting conversation directly, run
+`qtree on surface16-2 --root DESTINATION_THREAD_UUID`.
+
+To preview the selected text from the source machine's command line, run
 
 ```bash
 qtree send surface13-8 THREAD_UUID TURN_UUID --model qwen4-llm-60-gpu --prompt 'Extract the batch number.'
 ```
 
-Add `--send` to start a new paid thread on that machine. Use `--repo PATH --task NAME` together to give it a new Git worktree there. The destination needs its own login and clone. Review the selected text for sensitive data before sending. This transfers text over SSH. Running processes, model checkpoints, credentials and uncommitted files stay on the source.
+List additional turn IDs in chronological order for a multi-turn selection.
+Review the text for sensitive information before adding `--send`. Include
+`--repo PATH --task NAME` together to create `task/NAME` from the current
+HEAD of the destination clone. The result includes the actual commit.
+Worktree contents are never synchronized by this command. Use Git to
+exchange commits separately.
+
+The source records a job ID before connecting. If you lose the connection,
+use these commands on the source or destination.
+
+```bash
+qtree jobs
+qtree result JOB_ID
+```
+
+The list shows the last known state of up to 20 jobs. Retrieving a result
+checks the exact saved turn and its receipt. It never sends a new prompt.
+Add `--json` for scripts. Both hosts store job metadata in their local
+`turns.sqlite` files. The app server keeps the text. Retrieving a reply
+requires that the destination still has that thread.
+
+With the journals intact, repeating an identical send looks up the existing
+job. Changing the question, selected turns, destination, worker or worktree
+creates a different job. Use `--send --new` only for a deliberate additional
+paid run. Choose a new task name if you need another worktree. If a connection
+failed before the receiver recorded a job, confirm its absence there before
+starting again. The controller never merges or pushes a branch.
 
 ### Use another machine's CPU for this GPU chat
 

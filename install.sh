@@ -12,7 +12,7 @@ if [ -e "$bin" ] || [ -L "$bin" ]; then
     esac
 fi
 target=$(mktemp -d "$HOME/.local/share/qtree/release-XXXXXXXX")
-cp cache_status.py fleet_config.py fleet.example.toml move_quote.py storage_quote.py location.py fleet.py transport.py journal.py workspace.py portable.py warm.py qtree side_items.json "$target/"
+cp cache_status.py fleet_config.py fleet.example.toml move_quote.py storage_quote.py location.py fleet.py transport.py journal.py workspace.py assignments.py portable.py warm.py qtree side_items.json "$target/"
 chmod 700 "$target/qtree"
 "$target/qtree" --help >/dev/null
 ln -s "$target/qtree" "$target/new"
