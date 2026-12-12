@@ -82,6 +82,10 @@ async def show_answer(client, thread_id, turn_id):
         method, data = event.get("method"), event.get("params") or {}
         if data.get("threadId") != thread_id:
             continue
+        if method == "error" and data.get("turnId") == turn_id and data.get("willRetry"):
+            message = (data.get("error") or {}).get("message") or "Transient error"
+            print("The app server is retrying the current turn.", message, file=sys.stderr, flush=True)
+            continue
         if method == "turn/completed" and data["turn"]["id"] == turn_id:
             turn = data["turn"]
             if turn["status"] != "completed":

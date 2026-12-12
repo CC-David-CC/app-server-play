@@ -614,7 +614,11 @@ def remote_browser(options):
 
 
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser(
+        prog="qtree", description=__doc__,
+        epilog="Use qtree on SURFACE to open another tree. Commands with their own --help include "
+               "send, jobs, result, review, cache, warm, quote, storage and locate.",
+    )
     p.add_argument("--on", metavar="SURFACE", help="Open the tree on the Surface holding the original chat")
     p.add_argument("--expect-host", help=argparse.SUPPRESS)
     p.add_argument("--root")

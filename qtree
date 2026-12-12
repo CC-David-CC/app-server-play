@@ -10,6 +10,7 @@ case "${1-}" in
     storage) shift; exec python3 "$base/storage_quote.py" "$@" ;;
     quote) shift; exec python3 "$base/move_quote.py" "$@" ;;
     warm) shift; exec python3 "$base/warm.py" "$@" ;;
+    review) shift; exec python3 "$base/review.py" "$@" ;;
     send|jobs|result|receive|_assignment) exec python3 "$base/portable.py" "$@" ;;
     *) exec python3 "$base/workspace.py" "$@" ;;
 esac

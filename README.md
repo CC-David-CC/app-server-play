@@ -237,6 +237,31 @@ paid run. Choose a new task name if you need another worktree. If a connection
 failed before the receiver recorded a job, confirm its absence there before
 starting again. The controller never merges or pushes a branch.
 
+### Ask OpenAI to review a Qcodex result
+
+Use a completed assignment ID from `qtree jobs`. Provide the reference
+information the reviewer needs. For example, if the task was to identify
+the repeated digit, first preview the review with
+
+```bash
+qtree review JOB_ID --expect 1 \
+  --question 'Which digit occurs twice in [1,2,5,1]? Reply PASS if the answer is correct, otherwise FAIL.'
+```
+
+The controller retrieves the exact settled turn and checks its saved answer
+digest. The optional `--expect` runs a local exact text comparison. A
+mismatch stops before opening Codex. The preview prints the review prompt.
+It contains your review question and the Qcodex reply. Check both for
+sensitive content.
+
+Add `--send` to start an ephemeral read-only OpenAI Codex review in a
+temporary directory. Use `--model NAME` to choose a specific available
+OpenAI model. The command does not include the original chat, worktree,
+receipt or checkpoint in the review prompt. Each explicit review can use
+your OpenAI allowance. Retry a review without generating the Qcodex answer
+again. You need a signed-in Codex installation on the machine that runs
+`qtree review`.
+
 ### Use another machine's CPU for this GPU chat
 
 Requires Qcodex 0.174.8 and a WebOS account with checkpoint transfers enabled.
