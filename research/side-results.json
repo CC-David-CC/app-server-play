@@ -290,6 +290,80 @@
           "seconds": 12.749
         }
       ]
+    },
+    {
+      "gpu": "llm-60",
+      "cpu": "r730",
+      "parent": 320000,
+      "mode": "shared",
+      "writers": 4,
+      "results": [
+        {
+          "answer": "PEAR",
+          "restored": 320667,
+          "new": 21,
+          "same_tokens": true,
+          "seconds": 15.11
+        },
+        {
+          "answer": "LIME",
+          "restored": 320667,
+          "new": 16,
+          "same_tokens": true,
+          "seconds": 12.863
+        },
+        {
+          "answer": "MANGO",
+          "restored": 320667,
+          "new": 15,
+          "same_tokens": true,
+          "seconds": 12.055
+        },
+        {
+          "answer": "RAIN",
+          "restored": 320667,
+          "new": 20,
+          "same_tokens": true,
+          "seconds": 23.449
+        }
+      ],
+      "parent_bytes": 5829874576,
+      "prepared_bytes": 5841650936,
+      "delta_bytes": 199413409
+    }
+  ],
+  "terminal_lab": [
+    {
+      "level": "shared",
+      "parent": 49,
+      "reused": 144,
+      "evaluated": 20,
+      "answer": "PEAR",
+      "exact": true
+    },
+    {
+      "level": "individual",
+      "parent": 49,
+      "reused": 163,
+      "evaluated": 1,
+      "answer": "PEAR",
+      "exact": true
+    },
+    {
+      "level": "shared",
+      "parent": 49,
+      "reused": 144,
+      "evaluated": 15,
+      "answer": "LIME",
+      "exact": true
+    },
+    {
+      "level": "individual",
+      "parent": 49,
+      "reused": 158,
+      "evaluated": 1,
+      "answer": "LIME",
+      "exact": true
     }
   ]
 }

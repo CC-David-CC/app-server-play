@@ -18,6 +18,7 @@ from isolated experiments.
 | llm-60 | r730 | 2,276 | 2 | Separate per-question updates | 2/2 exact |
 | llm-60 | llm-60 | 131,072 | 2 | Same-machine shared instructions | 2/2 exact |
 | llm-60 | r730 | 131,072 | 4 | Rebuilt shared instructions | 4/4 exact |
+| llm-60 | r730 | 320,000 | 4 | Rebuilt shared instructions | 4/4 exact |
 
 The 128K parent grew by 667 tokens to 131,739. The GPU held back the
 last common token because its draft path requires lookahead. Every CPU
@@ -42,9 +43,9 @@ quality of long-form writing, code review, other models or other profiles.
 |---:|---:|---:|---:|
 | 2,276 | 225,223,216 | 236,999,576 | 196,871,343 |
 | 131,072 | 2,497,184,656 | 2,508,961,016 | 197,901,925 |
+| 320,000 | 5,829,874,576 | 5,841,650,936 | 199,413,409 |
 
-The larger update was 7.89% of the full child. The smaller one was
-83.07%. Adding 667 tokens can change substantial recurrent state.
+The 320K update was 3.41% of its full child, the 128K update was 7.89% and the small update was 83.07%. Adding 667 tokens can change substantial recurrent state.
 The encoding reuses verified identical ranges, so the update size is
 larger than the change in file length. Independently prefilling two
 questions needed 197,224,135 and 197,153,567 bytes against the original
@@ -132,13 +133,39 @@ turns, two deliveries and eight CPU requests. Use a new private
 `--state` directory for its standalone journal. It has no recovery daemon.
 If interrupted, inspect WebOS jobs before any new run.
 
-## Remaining integration work
+## 320K and terminal branch checks
 
-A live rollout needs an exact binding between owner, turn, source digest,
-model profile, current read-only instructions and destination. It also
-needs separate preparation and transfer prices, deduplicated delivery,
-pinning during concurrent reads, bounded storage, cancellation and
-failure receipts, and eviction tests. The synthetic template here is the
-long interactive side template. The shorter terminal Qcodex boundary
-and runtime permissions need a separate live compatibility check before
-a prepared file can be used for them.
+For a 320,000-token parent add `--tokens 320000` to the GPU command with
+`--large`. Use file-backed scratch space on the sender. Holding an extra
+5.83 GB in tmpfs tripped the native minimum available RAM check on the
+first attempt. We retained the memory floor. On SSD the GPU saved 320,667
+tokens. The CPU readers on r730 each evaluated only their own 15–21
+remaining tokens. All four answers matched the GPU controls exactly.
+
+Transferring through the test relay took 477.185 seconds for the parent
+including the case file and 25.459 seconds for the update. Packing took
+6.756 seconds and reconstruction 18.891 seconds. The [engine measurements](https://github.com/CC-David-CC/Private_Context_COW/blob/qwen4/checkpoint-sharing/native/qwen4_q4/checkpoint_sharing/RESULTS.md)
+cover the separate signed-store replay and estimated charges.
+
+A second test exercised the CPU terminal renderer on llm-60 with a synthetic
+permission and environment message. From a fresh private directory with the
+worker's tokenizer, chat template and model environment, run the following.
+
+```bash
+python3 "$LAB/cpu/check_terminal_side.py" gpu
+python3 "$LAB/cpu/check_terminal_side.py" cpu
+```
+
+The shared prefix covered 144 tokens of two inputs. Their tails were 20 and
+15 tokens. Per-question prefill left one token each. All four answers
+matched their own GPU control including stop. Altered permissions changed
+the prefix and failed the identity comparison.
+
+## Deployment boundary
+
+The live service uses verified parent transfers and CPU-side warming.
+The signed preparation store, synthetic terminal renderer and long-context
+runs above are isolated tests. A live GPU preparation path still needs
+metered GPU dispatch, signed delivery and deduplication across restarts,
+and end-to-end checks against the exact Qcodex runtime request before
+offering that choice in a paid preview.

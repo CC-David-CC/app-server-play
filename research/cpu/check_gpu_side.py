@@ -13,7 +13,7 @@ def sha(path):
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
-def gpu(root, template, large, individual):
+def gpu(root, template, large, individual, tokens=131072):
     import split
 
     # The CPU reader may point at an alias for the same trunk.
@@ -42,8 +42,12 @@ def gpu(root, template, large, individual):
         padding = tokenizer.encode(
             "Count one two three four five. ", parse_special=True
         )
-        parent = parent[:32] + (padding * 20000)[: 131072 - 32 - len(facts)] + facts
-        if len(parent) != 131072:
+        parent = (
+            parent[:32]
+            + (padding * (tokens // len(padding) + 1))[: tokens - 32 - len(facts)]
+            + facts
+        )
+        if len(parent) != tokens:
             raise ValueError("Unexpected tokenizer padding")
     prefix = parent + tokenizer.encode(setup, parse_special=True)
     questions = [
@@ -181,9 +185,16 @@ if __name__ == "__main__":
     parser.add_argument(
         "--index", type=int, help="CPU question index, defaults to all shared questions"
     )
+    parser.add_argument(
+        "--tokens",
+        type=int,
+        choices=[131072, 320000],
+        default=131072,
+        help="Synthetic parent length with --large",
+    )
     args = parser.parse_args()
     os.umask(0o077)
     if args.mode == "gpu":
-        gpu(Path.cwd(), args.template, args.large, args.individual)
+        gpu(Path.cwd(), args.template, args.large, args.individual, args.tokens)
     else:
         cpu(Path.cwd(), args.index, args.individual)
