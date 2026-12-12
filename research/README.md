@@ -77,8 +77,8 @@ wrong-owner file. It retains separate instruction prefixes for terminal
 side questions and read-only forks. The first actual question and all
 answers are outside these shared prefixes. A short CPU follow-up can reuse
 the same prefix after resolving its original GPU turn within the account.
-The read-only continuation limit is 1,280 tokens including output. Compact
-native exports retain their 1,024-token limit.
+The read-only continuation limit is 1,280 tokens including output.
+The lab extension writer supports the same limit after a native rebuild.
 
 ## PCC startup and disk checks
 
@@ -119,3 +119,45 @@ remaining free space again before publishing. Without a matching native
 setting it requires room for the maximum possible file. Eviction still uses
 the configured pool limit. A disk refusal can leave a usable GPU answer
 without a CPU checkpoint. Check `/cache` before asking a side question.
+
+## Returning prepared CPU answers to a GPU in the lab
+
+The optional [branch decoder](cpu/reverse.py) keeps draft attention data
+alongside the CPU answer. The final instruction needs the first token of
+the eventual question. Each branch supplies that token independently.
+The native extension writer now accepts up to 1,280 added tokens, including
+the instructions, question and evaluated answer. Rebuild `pcc_cpu.so`
+before testing longer branches. The format on disk is unchanged.
+
+[The hardware check](cpu/check_branch_return.py) uses an isolated two-pass
+engine and two synthetic questions. Use a private scratch directory and
+an owned copy of the 838-token GPU save for the exact first user message
+constructed by `exercise`, with the assistant answer MANGO. The matching
+Qcodex side template is padded with harmless synthetic text to test the
+1,004-token instruction length. This is a length test and does not require
+a terminal transcript.
+
+Set `SLOT` to that private copy and `PCC_SIDE_TEMPLATE` to the calibration
+file. Use the reader's Python environment, tokenizer, draft weights and
+`PCC_CHAT_TEMPLATE`. Provide a dummy `PCC_METER_SLOT`, a private empty
+`PCC_CHECKPOINT_DIRECTORY` and a scratch `PCC_GPU_CATALOG` path for the
+local renderer. No API key or live catalog is needed. The GPU check uses
+the isolated runner in `split.py`, which needs the matching running engine
+and enough spare VRAM for a second process. Run the two passes from the
+same empty working directory, with the code directory on the path given
+below.
+
+```bash
+python3 /path/to/research/cpu/check_branch_return.py
+python3 /path/to/research/cpu/check_branch_return.py --gpu
+```
+
+On llm-60, preparing once took 163.2 seconds. The CPU then answered in
+5.63 and 5.69 seconds before saving. Both compact files rebuilt exactly
+the same bytes as full native exports. Only the parent, the two compact
+files and their test metadata were needed to reopen the branches.
+A fresh GPU process restored 1,874 and 1,875 tokens respectively. Both
+follow-ups read 23 new tokens. Replaying from the original GPU parent read
+1,059 and 1,060 tokens. The returned tokens matched each corresponding
+replay. These are two examples on one CUDA profile. The live CPU readers
+still keep shared instructions in memory and do not export answer files.

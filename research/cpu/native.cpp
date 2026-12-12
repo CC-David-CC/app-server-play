@@ -96,7 +96,7 @@ extern "C" int extend_state(const char *dest, int n, const int32_t *ids,
                             const int8_t *quant, const uint16_t *scale, const float *pools) {
     auto &l = image.live;
     int start = l.ids.size(), count = n - start;
-    if (start < 4 || n > 321024 || count < 1 || count > 1024 ||
+    if (start < 4 || n > 321024 || count < 1 || count > 1280 ||
         image.kv.size() != 15 || image.loop_key != 0xbe1483ee32dcf101ULL ||
         l.tails.size()!=21504 || l.dead.size()!=7168 || l.block_pos.size()!=56 ||
         !std::equal(l.ids.begin(), l.ids.end(), ids)) return -1;

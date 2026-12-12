@@ -1,7 +1,9 @@
 """A bounded two-pass CPU extension. Only the native writer constructs a GPU slot."""
 
 import struct
+
 import numpy as np
+from decode import MAX_TAIL
 from reverse import extend, payload
 from snapshot import lib, load
 
@@ -11,7 +13,7 @@ TAG = b"PCCEXT01"
 
 def layout(start, end):
     count = end - start
-    if not 4 <= start < end <= 321024 or count > 1024:
+    if not 4 <= start < end <= 321024 or count > MAX_TAIL:
         raise ValueError("Invalid extension length")
     # ids, GDN, PLE, tails, q8 keys and values, their half scales, indexer rows
     return [

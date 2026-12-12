@@ -3,11 +3,12 @@
 import copy
 import os
 import time
-from snapshot import M, array, adapter, GGUF, lib, load, many
+
 import numpy as np
+from snapshot import GGUF, M, adapter, array, lib, load, many
 
 # A read-only terminal fork also carries the new permissions and environment.
-# The native export format still limits compact extensions to 1,024 tokens.
+# Keep the native extend_state bound in native.cpp aligned with this buffer.
 MAX_TAIL = 1280
 
 
@@ -357,7 +358,9 @@ class Decoder:
 
 
 if __name__ == "__main__":
-    import json, sys
+    import json
+    import sys
+
     from tokenizers import ByteLevelBPETokenizer
 
     root = M / "model/pack/tokenizer"

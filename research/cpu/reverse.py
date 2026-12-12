@@ -3,12 +3,13 @@
 import ctypes as ct
 import hashlib
 import os
-from pathlib import Path
 import tempfile
 import time
+from pathlib import Path
+
 import numpy as np
-from decode import Decoder, norm, rope, sigmoid, silu
-from snapshot import GGUF, lib, load, M
+from decode import MAX_TAIL, Decoder, norm, rope, sigmoid, silu
+from snapshot import GGUF, M, lib, load
 
 
 class Draft(GGUF):
@@ -58,10 +59,46 @@ class Draft(GGUF):
         return rope(norm(k) * self.vec("self_attn.k_norm"), model.n - 1), v
 
 
+class BranchDecoder(Decoder):
+    """Optional lab decoder for forking a prepared prefix and returning replies to a GPU."""
+
+    def __init__(self, parent, draft):
+        super().__init__(parent)
+        self.draft = draft
+        self.rows = []
+
+    def fork(self):
+        state = super().fork()
+        state.rows = self.rows.copy()
+        return state
+
+    def _row(self, next_token):
+        if self.n != self.parent.n + len(self.rows) + 1:
+            raise ValueError("Missing CPU draft history")
+        row = self.draft.project(self, next_token)
+        for tensor in row:
+            tensor.setflags(write=False)
+        return row
+
+    def step(self, tok, *, predict=True):
+        # Each draft row needs the NEXT token. The last instruction's successor
+        # is unknown until the question arrives, and can differ between siblings.
+        row = self._row(tok) if self.n > self.parent.n else None
+        token = super().step(tok, predict=predict)
+        if row is not None:
+            self.rows.append(row)
+        return token
+
+    def completed_rows(self, stop):
+        if stop not in (248044, 248046):
+            raise ValueError("A completed text reply is required")
+        return [*self.rows, self._row(stop)]
+
+
 def payload(model, draft_rows, start):
     """Produce the exact buffers that the native writer appends to a parent."""
     end = model.n
-    if not 0 < end - start == len(draft_rows) <= 1024:
+    if not 0 < end - start == len(draft_rows) <= MAX_TAIL:
         raise ValueError("Invalid output or suffix")
     values = np.array(
         [(k[start:end], v[start:end]) for k, v, _ in model.kv]
