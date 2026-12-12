@@ -60,3 +60,22 @@ fixture directory containing `prefix.slot`, `8326.json` and `8328.json`. Two sib
 branches must match independent CPU decodes byte for byte and leave the
 prepared parent unchanged. This checks CPU fork isolation. The GPU and CPU
 can still make different floating-point decisions.
+
+## Persistent terminal forks
+
+A terminal and a restricted app-server client can have different tool lists.
+For an explicit read-only CPU fork, the gateway resolves the authenticated
+account, GPU turn, physical slot and current file version. It removes the
+routing marker and callable tools before signing the request. The worker
+uses the GPU checkpoint's original tool header as history. The new
+permissions, environment and question are still processed. The child can
+return text only.
+
+The worker checks every token after the first system header through the
+saved answer. It rejects a changed answer or an expired, replaced or
+wrong-owner file. It retains separate instruction prefixes for terminal
+side questions and read-only forks. The first actual question and all
+answers are outside these shared prefixes. A short CPU follow-up can reuse
+the same prefix after resolving its original GPU turn within the account.
+The read-only continuation limit is 1,280 tokens including output. Compact
+native exports retain their 1,024-token limit.

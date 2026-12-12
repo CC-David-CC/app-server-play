@@ -120,13 +120,40 @@ Run `./install.sh` to install the local `qtree` wrapper. It requires a configure
 | Up, Down, Enter | Select a turn and read it |
 | i | Fetch usage, measured first replies and current thread disk copies |
 | f | Fork at the selected turn and ask a question |
-| g, c | Start a GPU or CPU side question in a compatible read-only chat |
-| p | Review a CPU preparation for the latest completed GPU turn |
+| g, c | Start a separate GPU or CPU side question |
+| p | Review preparation for terminal /btw or the read-only app-server exercise |
 | m, d | Mark one answer and compare another with it |
 | w | Create a separate task branch and directory from the repository’s current committed HEAD |
 | r, q | Refresh or exit |
+| ! | Inspect unavailable histories if the browser shows a warning |
 
 Forking leaves the original thread intact. The Git worktree starts at the current commit even if you selected an earlier chat turn. These examples use read-only turns. Generation can spend CC.
+
+### Keep a terminal side answer in the tree
+
+After a Qcodex GPU answer, open `qtree --root THREAD_UUID` on the same
+client. Select the latest saved GPU turn and press `c`. Enter a short text
+question. The new read-only CPU branch appears below that turn and survives
+an app-server restart. Select the GPU turn again and press `c` for another
+independent answer. Press `m` on one answer and `d` on the other to compare.
+
+Press `f` on the saved CPU answer to ask a short follow-up on its own fork
+while the original GPU turn is still current and its checkpoint is available.
+Press `g` to ask the GPU about a CPU answer. A GPU return can reread part of
+the conversation and has its own charge. Check the receipt using `i`.
+
+For an older GPU turn, press `f` to start a separate paid GPU branch there.
+Check its automatic save with `i` before asking the CPU. Selecting an older
+turn never silently reruns the GPU. A missing or changed parent stops a CPU
+request. No CPU request buys a replacement GPU save.
+
+The first `c` question on a terminal chat can take minutes. It processes
+additional read-only permissions and environment instructions. Later questions
+on the same GPU turn can reuse them in RAM. The `p` key on a terminal chat
+prepares `/btw --cpu` in the original terminal. Those instructions differ from
+the ones for the persistent `c` fork. Both kinds can coexist on the same CPU.
+If you supply an existing socket for a slow worker, start that Qcodex server
+with `--timeout 915` to allow for the first reply.
 
 Preview exactly which question and answer text would go to another machine with
 
@@ -173,7 +200,8 @@ create a fresh save. Each successful continuation has its own CC receipt.
 
 In this deployment the CPU accepts short text continuations with greedy
 decoding and at most 128 output tokens. Its new input and output together
-must fit within 1,024 tokens and the whole request must fit within 321,024.
+must fit within 1,024 tokens for an ordinary continuation or 1,280 for a
+read-only terminal fork. The whole request must fit within 321,024 tokens.
 The worker preserves the side conversation instructions. These can add
 hundreds of new tokens even for a one-line question. A high reuse percentage
 alone does not predict a fast reply. The CPU returns text once decoding

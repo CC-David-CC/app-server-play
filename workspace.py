@@ -12,7 +12,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from cache_status import status as cache_status
-from fleet import branch, helper, read_thread, run, session
+from fleet import QCODEX, branch, helper, read_thread, run, session
 from journal import index, recommend, summary, usage
 from warm import cost, quote
 
@@ -50,11 +50,19 @@ def flatten(threads):
         for i, turn in enumerate(owned[tid], 1):
             q, a = messages(turn)
             model = (t.get("model") or "?").removeprefix("qwen4-")
-            title = (t.get("name") or "") if i == 1 else ""
-            label = f"{'  ' * level}{'└ ' if level else ''}{i:02} {model}  {title}  {' '.join((q or a).split())[:100]}"
-            if turn["status"] != "completed":
-                label += "  [" + turn["status"] + "]"
-            elif i == len(owned[tid]):
+            name = " ".join((t.get("name") or "").split())
+            parent_name = threads.get(t.get("forkedFromId"), {}).get("name")
+            question = " ".join((q or a).split())[:100]
+            if (
+                i == 1
+                and name
+                and name != parent_name
+                and not question.startswith(name.rstrip("…"))
+            ):
+                question = f"{name[:40]} · {question}"
+            state = "" if turn["status"] == "completed" else f"[{turn['status']}] "
+            label = f"{'  ' * level}{'└ ' if level else ''}{i:02} {model}  {state}{question}"
+            if not state and i == len(owned[tid]):
                 label += "  ← latest"
             yield t, turn, label
             for child in children[turn["id"]]:
@@ -64,31 +72,54 @@ def flatten(threads):
         yield from walk(tid, 0)
 
 
-async def load(c, root=None):
+async def load(c, root=None, issues=None):
+    if issues is not None:
+        issues.clear()
+
+    def problem(tid, exc):
+        message = f"Could not read {tid} · {exc}"
+        if issues is None:
+            print(message, file=sys.stderr)
+        else:
+            issues.append(message)
+
     params = {"limit": 80, "modelProviders": ["ncodex_webos"], "sortKey": "updated_at"}
     data = {}
     while True:
         page = await c.request("thread/list", params)
         for t in page["data"]:
             try:
-                thread = await read_thread(c, t["id"])
+                # The list response can omit fork ancestry. In a scoped view
+                # discover it without fetching unrelated transcripts.
+                if root:
+                    response = await c.request(
+                        "thread/read", {"threadId": t["id"], "includeTurns": False}
+                    )
+                    thread = response["thread"]
+                else:
+                    thread = await read_thread(c, t["id"])
             except RuntimeError as exc:
-                print("Could not read", t["id"], exc, file=sys.stderr)
+                problem(t["id"], exc)
                 continue
             data[t["id"]] = thread
         if not page.get("nextCursor"):
             break
         params["cursor"] = page["nextCursor"]
     if root:
-        if root not in data:
-            data[root] = await read_thread(c, root)
         ids = {root}
         while (
             more := {tid for tid, t in data.items() if t.get("forkedFromId") in ids}
             - ids
         ):
             ids.update(more)
-        data = {k: v for k, v in data.items() if k in ids}
+        selected = {root: await read_thread(c, root)}
+        for tid in data:
+            if tid in ids and tid != root:
+                try:
+                    selected[tid] = await read_thread(c, tid)
+                except RuntimeError as exc:
+                    problem(tid, exc)
+        data = selected
     index(data)
     return list(flatten(data))
 
@@ -114,15 +145,36 @@ async def ask(c, t, turn, choice, query, folder=None):
     if turn["status"] != "completed" or not query.strip():
         raise ValueError("Choose a completed turn and enter a question")
     model = t["model"]
+    terminal_cpu = choice == "cpu" and t.get("source") == "cli"
     if choice in ("cpu", "gpu"):
         r = await usage(t["id"], turn["id"])
         if len(r["workers"]) != 1:
             raise ValueError("Select a turn that used one named worker")
+        if choice == "cpu" and r["workers"][0].endswith("-cpu"):
+            raise ValueError(
+                "Press f to continue this CPU answer on a separate branch, or g to use the GPU."
+            )
         model = r["workers"][0].rsplit("-", 1)[0] + "-" + choice
+        if terminal_cpu:
+            if t["turns"][-1]["id"] != turn["id"] or not r["workers"][0].endswith(
+                "-gpu"
+            ):
+                raise ValueError(
+                    "Choose the latest saved GPU turn. Press f on the older GPU turn to create a separate paid GPU save first."
+                )
+            current = await quote(t["id"], turn["id"])
+            if current["model"] != model:
+                raise ValueError("The available CPU has changed. Refresh the tree.")
     if model not in {g["id"] for g in await helper("models", "--json")}:
         raise ValueError("Unknown worker group")
     child = await branch(
-        c, folder or t["cwd"], model, t["id"], turn["id"], side=choice in ("cpu", "gpu")
+        c,
+        folder or t["cwd"],
+        model,
+        t["id"],
+        turn["id"],
+        side=choice in ("cpu", "gpu"),
+        terminal_cpu=terminal_cpu,
     )
     tid, answer = await run(c, child, query)
     row = await usage(child, tid)
@@ -217,7 +269,7 @@ def launch_preparation(parent, turn, args, socket):
     return path
 
 
-async def ui(screen, c, root, rows, socket=None):
+async def ui(screen, c, root, rows, socket=None, issues=None):
     pos = 0
     marked = None
     while True:
@@ -253,7 +305,8 @@ async def ui(screen, c, root, rows, socket=None):
         line(
             screen,
             h - 1,
-            "Each prompt makes a new branch and spends CC. Your original stays in place.",
+            (f"! {len(issues)} unavailable  " if issues else "")
+            + "Each prompt makes a new branch and spends CC. Your original stays in place.",
         )
         key = screen.getch()
         if key == ord("q"):
@@ -272,6 +325,8 @@ async def ui(screen, c, root, rows, socket=None):
             ),
         )
         try:
+            if key == ord("!") and issues:
+                detail(screen, "\n\n".join(issues))
             if key in (10, curses.KEY_ENTER):
                 detail(screen, q + "\n\n" + a + "\n\n" + t["cwd"])
             if key == ord("m"):
@@ -324,7 +379,7 @@ async def ui(screen, c, root, rows, socket=None):
                     )
                 if t.get("source") == "cli":
                     row = await quote(t["id"], v["id"])
-                    label = f"{cost(row)}. Prepare? [y/N] "
+                    label = f"/btw CPU · {cost(row)}. Prepare? [y/N] "
                     args = [
                         "--max-cc",
                         str(row["hold_cc"]),
@@ -353,25 +408,26 @@ async def ui(screen, c, root, rows, socket=None):
                     )
             if key in map(ord, "fcg"):
                 choice = {ord("f"): "fork", ord("c"): "cpu", ord("g"): "gpu"}[key]
+                label = choice + " · paid prompt (empty cancels) > "
                 if choice == "cpu" and t.get("source") == "cli":
-                    detail(
-                        screen,
-                        "Use /btw --cpu in the original Qcodex terminal "
-                        "to keep its tool settings and reuse its checkpoint.",
-                    )
-                    continue
-                query = prompt(screen, choice + " · paid prompt (empty cancels) > ")
+                    label = "CPU · paid read-only fork · separate from /btw · first can take minutes > "
+                if choice == "fork" and (t.get("model") or "").endswith("-cpu"):
+                    label = "CPU · paid follow-up on a new fork (empty cancels) > "
+                if len(label) + 2 > w:
+                    detail(screen, label.removesuffix(" > "))
+                    label = "Paid prompt > "
+                query = prompt(screen, label)
                 if query:
                     line(screen, h - 1, "Working …".ljust(w - 1))
                     screen.refresh()
                     child, answer, stats = await ask(c, t, v, choice, query)
                     detail(screen, stats + "\n\n" + answer)
-                    rows = await load(c, root)
+                    rows = await load(c, root, issues)
                     pos = next(
                         (i for i, r in enumerate(rows) if r[0]["id"] == child), pos
                     )
             if key == ord("r"):
-                rows = await load(c, root)
+                rows = await load(c, root, issues)
         except (
             ValueError,
             RuntimeError,
@@ -382,8 +438,9 @@ async def ui(screen, c, root, rows, socket=None):
 
 
 async def main(args):
-    async with session(".", socket=args.socket) as c:
-        rows = await load(c, args.root)
+    async with session(".", [QCODEX, "--timeout", "915"], socket=args.socket) as c:
+        issues = None if args.list else []
+        rows = await load(c, args.root, issues)
         if args.list:
             for t, v, label in rows:
                 print(t["id"], v["id"], label)
@@ -393,7 +450,7 @@ async def main(args):
             curses.noecho()
             curses.cbreak()
             screen.keypad(True)
-            await ui(screen, c, args.root, rows, args.socket)
+            await ui(screen, c, args.root, rows, args.socket, issues)
         finally:
             screen.keypad(False)
             curses.nocbreak()

@@ -6,6 +6,10 @@ import time
 from snapshot import M, array, adapter, GGUF, lib, load, many
 import numpy as np
 
+# A read-only terminal fork also carries the new permissions and environment.
+# The native export format still limits compact extensions to 1,024 tokens.
+MAX_TAIL = 1280
+
 
 def sigmoid(x):
     return 1 / (1 + np.exp(np.clip(-x, -80, 80)))
@@ -43,7 +47,7 @@ class AttentionPages:
         if parent is None:
             self.q = array(layer, part, "i1").reshape(cells // 4, 2, 4, 4, 64)
             self.scale = array(layer, part + 2, "e").reshape(cells // 4, 2, 4, 4, 1)
-        self.tail = np.empty((1024, 2, 256), "f")
+        self.tail = np.empty((MAX_TAIL, 2, 256), "f")
 
     def fork(self, end):
         if self.parent is None or not self.n <= end <= len(self):
@@ -123,7 +127,7 @@ class Decoder:
             buffers = [
                 AttentionPages(i, j, self.n, cells, self.parent) for j in range(2)
             ]
-            pooled = np.empty(((self.n + 1024) // 4, 128), "f")
+            pooled = np.empty(((self.n + MAX_TAIL) // 4, 128), "f")
             pooled[:nblocks] = read(i, 4).reshape(-1, 128)
             self.kv.append((*buffers, pooled))
         self.closed = 248069 in self.ids

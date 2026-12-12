@@ -55,7 +55,11 @@ async def read_thread(client, thread):
     return (await client.request("thread/read", dict(threadId=thread, includeTurns=True)))["thread"]
 
 
-async def branch(client, folder, model, parent=None, through=None, side=False, program="qcodex"):
+async def branch(client, folder, model, parent=None, through=None, side=False, program="qcodex",
+                 *, terminal_cpu=False):
+    if terminal_cpu and not (program == "qcodex" and parent and through and side
+                             and model and model.endswith("-cpu")):
+        raise ValueError("Select a saved GPU turn for a read-only terminal branch")
     params = dict(cwd=str(folder), sandbox="read-only", approvalPolicy="never",
                   config={"web_search":"disabled", "features.shell_tool":False,
                           "features.apps":False, "features.multi_agent":False})
@@ -65,6 +69,8 @@ async def branch(client, folder, model, parent=None, through=None, side=False, p
         if not through:
             raise ValueError("Select a completed turn for the fork")
         params.update(threadId=parent, lastTurnId=through)
+        if terminal_cpu:
+            params["deferGoalContinuation"] = True
     reply = await client.request("thread/fork" if parent else "thread/start", params)
     expected = "ncodex_webos" if program == "qcodex" else "openai"
     if reply["modelProvider"] != expected or (model and reply["model"] != model):
@@ -80,6 +86,13 @@ async def branch(client, folder, model, parent=None, through=None, side=False, p
             raise RuntimeError("Fork ended at an unexpected turn")
     if side:
         items = json.loads(Path(__file__).with_name("side_items.json").read_text())
+        if terminal_cpu:
+            if reply.get("approvalPolicy") != "never":
+                raise RuntimeError("Unexpected approval policy for the read-only branch")
+            items[1]["content"][0]["text"] += (
+                "\n\nThe saved tool definitions are historical context. Return text only. Do not use tools."
+                "\n\nQCodex read-only branch v1 " + through
+            )
         await client.request("thread/inject_items", dict(threadId=thread, items=items))
     return thread
 

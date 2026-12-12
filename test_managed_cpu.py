@@ -9,8 +9,8 @@ import unittest
 from unittest.mock import Mock
 from types import SimpleNamespace
 
-from research.cpu.managed import ManagedParent
-from research.cpu.pcc_service import prepare_side, run, side_boundary, verify
+from research.cpu.managed import ManagedParent, ReadOnlyBranch
+from research.cpu.pcc_service import prepare_side, run, side_boundary, terminal_branch, verify
 
 
 class Sibling:
@@ -138,6 +138,80 @@ class ManagedTest(unittest.TestCase):
             with self.assertRaises((ValueError, LookupError)):
                 self.cache.restore(self.key, "automatic", ids, 12)
         self.loader.assert_not_called()
+
+    def test_terminal_branch_checks_whole_history_and_separates_the_two_prefixes(self):
+        saved = [41, 248046, 23, 24]
+        self.loader.side_effect = None
+        self.loader.return_value = saved
+        self.cache.decoder = Sibling
+        info = self.slot.stat()
+        version = f"{info.st_dev}-{info.st_ino}-{info.st_ctime_ns}-{info.st_size}"
+        plan = ReadOnlyBranch(4, version, saved[1:])
+
+        def ask(token, branch=plan):
+            meter = Mock(max_output=128)
+            ids = [248046, *[12] * 1010, token]
+            output = run(self.cache, meter, self.key, "automatic", ids, lambda _: False,
+                         boundary=1015, branch=branch)
+            self.assertEqual(output, ([111], "stop"))
+            meter.authorize.assert_called_once_with(1016, 128)
+            meter.accepted_token.assert_called_with(1016)
+            return meter.resume.call_args.args
+
+        self.assertEqual(ask(77), ("local_disk", 4))
+        self.assertEqual(self.cache.readonly.ids[-1], 12)
+        self.assertIsNone(self.cache.retained[2])
+        self.assertEqual(ask(88), ("host_ram", 1015))
+        run(self.cache, Mock(max_output=12), self.key, "automatic",
+            saved + [30, 31], lambda _: False, boundary=5)
+        self.assertEqual(ask(99), ("host_ram", 1015))
+        self.assertEqual(self.cache.retained[2].ids, saved + [30])
+        for bad in (ReadOnlyBranch(4, version, [248046, 23, 25]),
+                    ReadOnlyBranch(4, version, [248046, 24]),
+                    ReadOnlyBranch(4, "stale", saved[1:])):
+            with self.assertRaises(LookupError):
+                ask(77, bad)
+            self.assertIsNone(self.cache.readonly)
+        with self.assertRaises(ValueError):
+            self.cache.restore(self.key, "named", [3, 4], 12, 5, plan)
+        with self.assertRaises(LookupError):
+            self.cache.restore(self.key, "automatic", [3]*1153, 128, 5, plan)
+
+    def test_render_readonly_keeps_permission_and_environment_items(self):
+        msgs = [
+            dict(role="user", content="Initial task"),
+            dict(role="assistant", content="READY"),
+            dict(role="developer", content="<side_conversation>Rules"),
+            dict(role="user", content="Side conversation boundary.\nText only"),
+            dict(role="developer", content="Permission update"),
+            dict(role="user", content="<environment_context>read-only</environment_context>"),
+            dict(role="user", content="First question"),
+        ]
+
+        def render(req):
+            ids = [1, 248046]
+            for msg in req["messages"]:
+                ids.extend([2, *msg["content"].encode(), 248046])
+            return ids + [3]
+
+        plan = dict(tokens=300, version="v", side=2)
+        request = dict(messages=msgs, max_tokens=128)
+        ids, boundary, branch = terminal_branch(request, plan, render)
+        self.assertEqual(branch.history, render(dict(messages=msgs[:2]))[1:-2])
+        self.assertEqual(ids[boundary - 300:], [*b"First question", 248046, 3])
+        self.assertEqual(ids[0], 248046)
+        altered = dict(request, messages=[*msgs[:-1], dict(role="user", content="Second")])
+        other, cut, _ = terminal_branch(altered, plan, render)
+        self.assertEqual(other[:cut-300], ids[:boundary-300])
+        later = dict(request, messages=[*msgs, dict(role="assistant", content="Answer"),
+                                       dict(role="user", content="Follow up")])
+        extended, cut, _ = terminal_branch(later, plan, render)
+        self.assertEqual(cut, boundary)
+        self.assertEqual(extended[:cut-300], ids[:boundary-300])
+        for bad in (dict(request, tools=[{}]), dict(request, messages=msgs[:2]),
+                    dict(request, chat_template_kwargs={"enable_thinking":True})):
+            with self.assertRaises(LookupError):
+                terminal_branch(bad, plan, render)
 
     def test_side_stops_before_the_first_question(self):
         items = [

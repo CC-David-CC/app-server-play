@@ -1,6 +1,7 @@
 """Read one authenticated GPU parent under the native checkpoint directory lock."""
 
 from contextlib import closing
+from dataclasses import dataclass
 import fcntl
 import os
 from pathlib import Path
@@ -10,6 +11,22 @@ import stat
 import time
 
 HEX = re.compile("[a-f0-9]{64}")
+BRANCH_CAPACITY = 1280
+
+
+@dataclass(frozen=True)
+class ReadOnlyBranch:
+    """An explicitly selected terminal header followed by the exact saved transcript."""
+
+    tokens: int
+    version: str
+    history: list[int]
+
+    def matches(self, saved):
+        header_end = self.tokens - len(self.history)
+        return (len(saved) == self.tokens and header_end > 0 and len(self.history) > 1
+                and self.history[0] == 248046 and 248046 not in saved[:header_end]
+                and saved[header_end:] == self.history)
 
 
 def private(info, directory=False):
@@ -31,6 +48,7 @@ class ManagedParent:
         if max_idle < 0:
             raise ValueError("Invalid idle limit")
         self.retained = None
+        self.readonly = None
 
     def entry(self, scope, kind):
         if not HEX.fullmatch(scope) or kind not in ("automatic", "named"):
@@ -57,17 +75,24 @@ class ManagedParent:
             raise ValueError("Invalid checkpoint record")
         return self.directory / (name + ".slot"), tokens
 
-    def remember_side(self, state):
+    def remember_side(self, state, *, readonly=False):
         """Keep at most one shared instruction prefix for the current GPU file."""
         if self.retained is None or state.parent is not self.retained[1]:
             raise ValueError("Stale side prefix")
         stamp, parent, _ = self.retained
-        self.retained = stamp, parent, state
+        if readonly:
+            self.readonly = state
+        else:
+            self.retained = stamp, parent, state
 
-    def restore(self, scope, kind, ids, maximum, boundary=None):
-        if not 1 <= maximum <= 128 or not 4 < len(ids) <= 321024 - maximum:
+    def restore(self, scope, kind, ids, maximum, boundary=None, branch=None):
+        offset = branch.tokens if branch else 0
+        if branch and (kind != "automatic" or not branch.version or not boundary
+                       or not offset < boundary < offset + len(ids)):
+            raise ValueError("Invalid read-only branch")
+        if not 1 <= maximum <= 128 or not 4 < offset + len(ids) <= 321024 - maximum:
             raise ValueError("Invalid continuation limits")
-        return self._load(scope, kind, ids, maximum, boundary, None)
+        return self._load(scope, kind, ids, maximum, boundary, None, branch)
 
     def for_preparation(self, scope, expected, suffix):
         """Only for a signed prefill order. No decoding or answer is possible here."""
@@ -77,7 +102,7 @@ class ManagedParent:
             raise ValueError("Invalid preparation bounds")
         return self._load(scope, "automatic", suffix, 1, None, expected)
 
-    def _load(self, scope, kind, ids, maximum, boundary, expected):
+    def _load(self, scope, kind, ids, maximum, boundary, expected, branch=None):
         # The engine and clear API use an exclusive flock for save, eviction and unlink.
         # Hold a shared lock only for verification and loading, never during decode.
         fd = os.open(self.directory, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
@@ -85,12 +110,15 @@ class ManagedParent:
             private(os.fstat(fd), directory=True)
             fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
             path, n = self.entry(scope, kind)
-            if expected is None and not 1 <= len(ids) - n <= 1024 - maximum:
+            capacity = BRANCH_CAPACITY if branch else 1024
+            offset = branch.tokens if branch else 0
+            if expected is None and not 1 <= offset + len(ids) - n <= capacity - maximum:
                 raise LookupError("Checkpoint does not cover the required prefix")
             info = path.lstat()
             private(info)
             version = f"{info.st_dev}-{info.st_ino}-{info.st_ctime_ns}-{info.st_size}"
-            if expected is not None and expected != (n, version):
+            if (expected is not None and expected != (n, version)
+                    or branch and (branch.tokens, branch.version) != (n, version)):
                 raise LookupError("The GPU checkpoint changed before preparation")
             if self.max_idle and time.time() - info.st_mtime >= self.max_idle:
                 raise LookupError("Expired checkpoint")
@@ -99,20 +127,25 @@ class ManagedParent:
             hot = self.retained is not None and stamp == self.retained[0]
             parent = self.retained[1] if hot else self.loader(path)
             side = self.retained[2] if hot else None
+            if not hot:
+                self.readonly = None
             if expected is not None and side is not None and side.ids[n:] == ids:
                 raise FileExistsError("Already prepared")
-            use_side = (side is not None and side.parent is parent and
-                        n < side.n < len(ids) and side.n == boundary and
-                        side.ids == ids[:side.n])
-            state = side.fork() if use_side else self.decoder(parent)
-            if (state.n != (side.n if use_side else n)
-                    or (expected is None and state.ids != ids[:state.n])
+            candidate = self.readonly if branch else side
+            use_side = (candidate is not None and candidate.parent is parent
+                        and n < candidate.n < offset + len(ids) and candidate.n == boundary
+                        and candidate.ids[offset:] == ids[:candidate.n - offset])
+            state = candidate.fork() if use_side else self.decoder(parent)
+            if (state.n != (candidate.n if use_side else n)
+                    or (branch and not branch.matches(state.ids[:n]))
+                    or (expected is None and state.ids[offset:] != ids[:state.n - offset])
                     or path.lstat().st_ctime_ns != info.st_ctime_ns):
                 raise LookupError("Mismatched conversation prefix")
             self.retained = stamp, parent, side
             return state, "host_ram" if hot else "local_disk"
         except (FileNotFoundError, LookupError, ValueError):
             self.retained = None
+            self.readonly = None
             raise
         finally:
             os.close(fd)

@@ -11,9 +11,9 @@ import threading
 import uuid
 
 if __package__:
-    from .managed import ManagedParent
+    from .managed import BRANCH_CAPACITY, ManagedParent, ReadOnlyBranch
 else:
-    from managed import ManagedParent
+    from managed import BRANCH_CAPACITY, ManagedParent, ReadOnlyBranch
 
 KEY = re.compile(r"pcc-read-v1\.([0-9a-f]{64})\.(named|automatic)\.([0-9a-f]{64})")
 STOP = (248044, 248046)
@@ -32,7 +32,7 @@ def verify(request, tier, maximum):
     return match[1], match[2]
 
 
-def side_boundary(request, ids, render):
+def side_boundary(request, ids, render, *, question=None):
     """Find where the first side question begins, without dropping any instructions."""
     messages = request["messages"]
     start = next((i + 2 for i, (before, after) in enumerate(zip(messages, messages[1:])) if
@@ -43,8 +43,9 @@ def side_boundary(request, ids, render):
     ), None)
     if start is None:
         return None
-    question = next((i for i in range(start, len(messages))
-                     if messages[i].get("role") == "user"), None)
+    if question is None:
+        question = next((i for i in range(start, len(messages))
+                         if messages[i].get("role") == "user"), None)
     if question is None or not isinstance(messages[question].get("content"), str):
         return None
 
@@ -61,6 +62,43 @@ def side_boundary(request, ids, render):
         if actual != a:
             return None
     return None
+
+
+def terminal_branch(request, plan, render):
+    """Keep the saved system header. Match everything after it, including the answer."""
+    messages = request["messages"]
+    n, i = plan["tokens"], plan["side"]
+    if (type(n) is not int or not 4 <= n <= 321024 or not plan["version"]
+            or type(i) is not int or not 0 < i < len(messages) - 2
+            or messages[i-1].get("role") != "assistant"
+            or messages[-1].get("role") != "user" or request.get("tools")
+            or request.get("chat_template_kwargs", {}).get("enable_thinking")
+            or not (messages[i].get("content") or "").startswith("<side_conversation>")
+            or not (messages[i+1].get("content") or "").startswith("Side conversation boundary.\n")):
+        raise LookupError("Expected a terminal side fork")
+    # Render the inherited conversation separately to locate the assistant's
+    # end marker. A GPU checkpoint stops immediately before that marker.
+    prefix = render(dict(request, messages=messages[:i]))
+    ids = render(request)
+    try:
+        header = prefix.index(248046)
+        cut = len(prefix) - 1 - prefix[::-1].index(248046)
+    except ValueError as exc:
+        raise LookupError("Missing terminal boundaries") from exc
+    # The first answer, if present, was generated in the CPU parent. Keep
+    # the question and answer out of the shared prefix on a follow-up fork.
+    answer = next((j for j in range(i + 2, len(messages))
+                   if messages[j].get("role") == "assistant"), len(messages))
+    question = next((j for j in range(answer - 1, i + 1, -1)
+                     if messages[j].get("role") == "user"), None)
+    if question is None:
+        raise LookupError("Missing first CPU question")
+    boundary = side_boundary(request, ids, render, question=question)
+    if (not boundary or not header < cut < boundary < len(ids) or ids[:cut+1] != prefix[:cut+1]
+            or not 1 <= len(ids) - cut <= BRANCH_CAPACITY - request["max_tokens"]
+            or n + len(ids) - cut + request["max_tokens"] > 321024):
+        raise LookupError("Invalid terminal fork boundaries")
+    return ids[cut:], n + boundary - cut, ReadOnlyBranch(n, plan["version"], ids[header:cut])
 
 
 def instruction_tokens(profile, render):
@@ -115,7 +153,7 @@ def prepare_side(cache, meter, scope, plan, suffix, cancelled):
         meter.close(job, finish, finish == "cancelled")
 
 
-def run(cache, meter, scope, kind, ids, cancelled, boundary=None):
+def run(cache, meter, scope, kind, ids, cancelled, boundary=None, branch=None):
     """Only an exact prefix can start billable work. There is no cold fallback."""
     maximum = meter.max_output
     if any(type(v) is not int or not 0 <= v < 248320 for v in ids):
@@ -125,10 +163,13 @@ def run(cache, meter, scope, kind, ids, cancelled, boundary=None):
     job = uuid.uuid4().hex
     output = []
     finish = "failed"
-    meter.authorize(len(ids), maximum)
+    offset = branch.tokens if branch else 0
+    total = offset + len(ids)
+    meter.authorize(total, maximum)
+    prepared = None
     try:
         try:
-            state, source = cache.restore(scope, kind, ids, maximum, boundary)
+            state, source = cache.restore(scope, kind, ids, maximum, boundary, branch)
         except (FileNotFoundError, ValueError) as exc:
             raise LookupError("GPU checkpoint unavailable") from exc
         if cancelled(0):
@@ -136,21 +177,20 @@ def run(cache, meter, scope, kind, ids, cancelled, boundary=None):
             return output, finish
         meter.resume(source, state.n)
         meter.begin_native(job)
-        prepared = None
-        for pos in range(state.n, len(ids)):
+        for pos in range(state.n, total):
             if cancelled(0):
                 finish = "cancelled"
                 return output, finish
-            token = state.step(ids[pos], predict=pos + 1 == len(ids))
+            token = state.step(ids[pos-offset], predict=pos + 1 == total)
             meter.progress(pos + 1)
-            if pos + 1 == boundary and boundary < len(ids):
+            if pos + 1 == boundary and boundary < total:
                 prepared = state.fork()
         while len(output) < maximum:
             if cancelled(len(output)):
                 finish = "cancelled"
                 return output, finish
             output.append(token)
-            meter.accepted_token(len(ids))
+            meter.accepted_token(total)
             if token in STOP:
                 finish = "stop"
                 return output[:-1], finish
@@ -161,7 +201,7 @@ def run(cache, meter, scope, kind, ids, cancelled, boundary=None):
     finally:
         meter.close(job, finish, finish == "cancelled")
         if finish in ("stop", "length") and prepared is not None:
-            cache.remember_side(prepared)
+            cache.remember_side(prepared, readonly=branch is not None)
 
 
 class Service:
@@ -204,12 +244,18 @@ class Service:
             plan = req["pcc_prefill"]
             finish = prepare_side(self.cache, meter, scope, plan, self.suffix, cancelled)
             return dict(answer="", reason=finish, inputs=plan["tokens"] + len(self.suffix), outputs=0)
-        ids = self.render(req)
-        boundary = side_boundary(req, ids, self.render)
-        output, finish = run(self.cache, meter, scope, kind, ids, cancelled, boundary)
+        branch = None
+        if "pcc_branch" in req:
+            if kind != "automatic":
+                raise LookupError("An automatic save is required")
+            ids, boundary, branch = terminal_branch(req, req.pop("pcc_branch"), self.render)
+        else:
+            ids = self.render(req)
+            boundary = side_boundary(req, ids, self.render)
+        output, finish = run(self.cache, meter, scope, kind, ids, cancelled, boundary, branch)
         print("PCC CPU", finish, meter.counts(), flush=True)
         return dict(answer=self.tokenizer.decode(output), reason=finish,
-                    inputs=len(ids), outputs=meter.accepted)
+                    inputs=len(ids) + (branch.tokens if branch else 0), outputs=meter.accepted)
 
 
 def main():
