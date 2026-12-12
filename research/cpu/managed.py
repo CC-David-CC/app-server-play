@@ -50,7 +50,9 @@ class ManagedParent:
         self.retained = None
         self.readonly = None
 
-    def entry(self, scope, kind):
+    imports = None
+
+    def entry(self, scope, kind, *, original=False):
         if not HEX.fullmatch(scope) or kind not in ("automatic", "named"):
             raise ValueError("Invalid checkpoint identity")
         for catalog in self.catalogs:
@@ -68,6 +70,8 @@ class ManagedParent:
             if row is not None:
                 break
         else:
+            if not original and self.imports and kind == "automatic":
+                return self.imports.local(scope)[:2]
             raise LookupError("No checkpoint for this conversation")
         name, tokens = row
         if (not HEX.fullmatch(name) or (kind == "automatic") != (name == scope)
@@ -155,7 +159,18 @@ class ManagedParent:
             stamp = (scope, kind, path.name, info.st_dev, info.st_ino, info.st_size,
                      info.st_mtime_ns, info.st_ctime_ns)
             hot = self.retained is not None and stamp == self.retained[0]
-            parent = self.retained[1] if hot else self.loader(path)
+            if hot:
+                parent = self.retained[1]
+            elif self.imports and kind == "automatic":
+                try:
+                    self.entry(scope, kind, original=True)
+                except LookupError:
+                    _, _, profile = self.imports.local(scope)
+                    parent = self.loader(path, profile=profile)
+                else:
+                    parent = self.loader(path)
+            else:
+                parent = self.loader(path)
             side = self.retained[2] if hot else None
             if not hot:
                 self.readonly = None

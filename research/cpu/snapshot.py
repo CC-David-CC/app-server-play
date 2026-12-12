@@ -29,7 +29,7 @@ M = Path(os.environ["M"])
 class Parent:
     """One verified native snapshot. Only the mutable state is copied per question."""
 
-    def __init__(self, path=None):
+    def __init__(self, path=None, *, profile=None):
         lib.hold_state.restype = P
         lib.release_parent.argtypes = [P]
         lib.release_parent.restype = None
@@ -38,7 +38,7 @@ class Parent:
         lib.parent_rows.argtypes = [P, I, I, P, I, P]
         lib.clone_parent.argtypes = [P]
         try:
-            self.n = load(path)
+            self.n = load(path, profile=profile)
             self.ptr = lib.hold_state()
             if not self.ptr:
                 raise ValueError("Invalid retained state")
@@ -81,13 +81,13 @@ def array(i, part, dtype="f", *, parent=None):
     return a
 
 
-def load(path=None):
+def load(path=None, *, profile=None):
     # Pin the expected producer independently of the file. The CPU preserves its profile.
     config = {
         "cuda": 0x584AD5D63DC9A792,
         "hip": 0x050B29F96D816F9F,
         "p4": 0x4568E90341297E9B,
-    }[os.environ.get("PCC_TEST_PROFILE", "cuda")]
+    }[profile or os.environ.get("PCC_TEST_PROFILE", "cuda")]
     n = lib.load_state(
         os.fsencode(os.environ["SLOT"] if path is None else path),
         0x377E59CEBCF39B2E,

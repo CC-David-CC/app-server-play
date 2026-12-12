@@ -13,8 +13,8 @@ from pathlib import Path
 
 from cache_status import status as cache_status
 from fleet import QCODEX, ReceiptPending, branch, helper, read_thread, run, session
-from journal import index, recommend, reconcile_preparations, summary, usage
-from warm import cost, quote
+from journal import active_controls, index, recommend, reconcile_preparations, summary, usage
+from warm import cost, cpu_group, quote
 
 
 def messages(turn):
@@ -27,7 +27,7 @@ def messages(turn):
     return "\n".join(question), "\n".join(answer)
 
 
-def flatten(threads):
+def flatten(threads, controls=()):
     children = defaultdict(list)
     owned = {}
     roots = []
@@ -61,6 +61,8 @@ def flatten(threads):
             ):
                 question = f"{name[:40]} · {question}"
             state = "" if turn["status"] == "completed" else f"[{turn['status']}] "
+            if (t.get("forkedFromId"), tid, turn["id"]) in controls:
+                state = "[preparation requested · check i on parent] "
             label = f"{'  ' * level}{'└ ' if level else ''}{i:02} {model}  {state}{question}"
             if not state and i == len(owned[tid]):
                 label += "  ← latest"
@@ -121,7 +123,7 @@ async def load(c, root=None, issues=None):
                     problem(tid, exc)
         data = selected
     index(data)
-    return list(flatten(data))
+    return list(flatten(data, active_controls()))
 
 
 def worktree(folder, name):
@@ -141,7 +143,7 @@ def worktree(folder, name):
     return out
 
 
-async def ask(c, t, turn, choice, query, folder=None):
+async def ask(c, t, turn, choice, query, folder=None, *, cpu_host=None):
     if turn["status"] != "completed" or not query.strip():
         raise ValueError("Choose a completed turn and enter a question")
     model = t["model"]
@@ -155,6 +157,10 @@ async def ask(c, t, turn, choice, query, folder=None):
                 "Press f to continue this CPU answer on a separate branch, or g to use the GPU."
             )
         model = r["workers"][0].rsplit("-", 1)[0] + "-" + choice
+        if choice == "cpu" and cpu_host:
+            if not terminal_cpu:
+                raise ValueError("Select a saved terminal GPU turn for remote CPU questions.")
+            model = cpu_group(cpu_host)
         if terminal_cpu:
             if t["turns"][-1]["id"] != turn["id"] or not r["workers"][0].endswith(
                 "-gpu"
@@ -162,7 +168,7 @@ async def ask(c, t, turn, choice, query, folder=None):
                 raise ValueError(
                     "Choose the latest saved GPU turn. Press f on the older GPU turn to create a separate paid GPU save first."
                 )
-            current = await quote(t["id"], turn["id"])
+            current = await quote(t["id"], turn["id"], cpu_host=cpu_host)
             if current["model"] != model:
                 raise ValueError("The available CPU has changed. Refresh the tree.")
     if model not in {g["id"] for g in await helper("models", "--json")}:
@@ -275,7 +281,7 @@ def launch_preparation(parent, turn, args, socket):
     return path
 
 
-async def ui(screen, c, root, rows, socket=None, issues=None):
+async def ui(screen, c, root, rows, socket=None, issues=None, cpu_host=None):
     pos = 0
     marked = None
     while True:
@@ -295,7 +301,7 @@ async def ui(screen, c, root, rows, socket=None, issues=None):
         line(
             screen,
             1,
-            "f fork   c CPU   g GPU   w worktree   p warm /btw   P warm c   ! issues",
+            f"f fork   c CPU {cpu_host or ''}   g GPU   w worktree   p local /btw   P warm c   ! issues",
         )
         size = max(1, h - 6)
         first = max(0, min(pos - size // 2, len(rows) - size))
@@ -386,9 +392,10 @@ async def ui(screen, c, root, rows, socket=None, issues=None):
                         "Select the latest completed GPU turn to prepare the CPU"
                     )
                 if t.get("source") == "cli":
-                    row = await quote(t["id"], v["id"], saved_branch=saved_branch)
+                    row = await quote(t["id"], v["id"], saved_branch=saved_branch,
+                                      cpu_host=cpu_host if saved_branch else None)
                     target = "c" if saved_branch else "/btw"
-                    label = f"{target} CPU · {cost(row)}. Prepare? [y/N] "
+                    label = f"{target} {row['model']} · {cost(row)}. Prepare? [y/N] "
                     args = [
                         "--max-cc",
                         str(row["hold_cc"]),
@@ -401,6 +408,8 @@ async def ui(screen, c, root, rows, socket=None, issues=None):
                     ]
                     if saved_branch:
                         args.append("--branch")
+                        if cpu_host:
+                            args.extend(["--cpu", cpu_host])
                 elif saved_branch:
                     raise ValueError("Choose the latest saved GPU turn of a Qcodex terminal chat.")
                 elif t.get("source") == "vscode":
@@ -424,7 +433,7 @@ async def ui(screen, c, root, rows, socket=None, issues=None):
                 choice = {ord("f"): "fork", ord("c"): "cpu", ord("g"): "gpu"}[key]
                 label = choice + " · paid prompt (empty cancels) > "
                 if choice == "cpu" and t.get("source") == "cli":
-                    label = "CPU · paid read-only fork · separate from /btw · first can take minutes > "
+                    label = f"{cpu_host or 'Local'} CPU · paid read-only fork · first can take minutes > "
                 if choice == "fork" and (t.get("model") or "").endswith("-cpu"):
                     label = "CPU · paid follow-up on a new fork (empty cancels) > "
                 if len(label) + 2 > w:
@@ -434,7 +443,7 @@ async def ui(screen, c, root, rows, socket=None, issues=None):
                 if query:
                     line(screen, h - 1, "Working …".ljust(w - 1))
                     screen.refresh()
-                    child, answer, stats = await ask(c, t, v, choice, query)
+                    child, answer, stats = await ask(c, t, v, choice, query, cpu_host=cpu_host)
                     detail(screen, stats + "\n\n" + answer)
                     rows = await load(c, root, issues)
                     pos = next(
@@ -464,7 +473,7 @@ async def main(args):
             curses.noecho()
             curses.cbreak()
             screen.keypad(True)
-            await ui(screen, c, args.root, rows, args.socket, issues)
+            await ui(screen, c, args.root, rows, args.socket, issues, args.cpu)
         finally:
             screen.keypad(False)
             curses.nocbreak()
@@ -475,6 +484,12 @@ async def main(args):
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--root")
+    p.add_argument("--cpu", metavar="HOST", help="Select a previously copied checkpoint for c and Shift+P")
     p.add_argument("--list", action="store_true")
     p.add_argument("--socket")
-    asyncio.run(main(p.parse_args()))
+    options = p.parse_args()
+    if options.cpu is not None:
+        if not options.root:
+            p.error("--cpu requires the explicit source chat --root THREAD")
+        cpu_group(options.cpu)
+    asyncio.run(main(options))

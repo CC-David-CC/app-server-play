@@ -1,0 +1,147 @@
+"""Storage and authenticated loopback tests using small synthetic records."""
+import hashlib
+import hmac
+import io
+import json
+from contextlib import ExitStack
+from http.client import HTTPConnection
+from pathlib import Path
+import secrets
+import sqlite3
+import sys
+import tempfile
+import time
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+import uuid
+
+from research.cpu.http_worker import serve
+from research.cpu.managed import ManagedParent
+from research.cpu.replica import Replicas, version
+
+
+def sign(key, purpose, content):
+    return hmac.digest(key, json.dumps([purpose, content], separators=(",", ":"),
+                                       sort_keys=True).encode(), "sha256").hex()
+
+
+class TestTransfer(unittest.TestCase):
+    def setUp(self):
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        self.pool = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
+        self.key = secrets.token_bytes(32)
+        self.scope = secrets.token_hex(32)
+        self.data = b"test" * 300000
+        self.path = self.pool / (self.scope + ".slot")
+        self.p = dict(scope=self.scope, job=str(uuid.uuid4()), profile="cuda", tokens=137,
+                      bytes=len(self.data), sha=hashlib.sha256(self.data).hexdigest())
+        self.cache = ManagedParent(self.pool, self.pool / "gpu.sqlite", None, None)
+        self.service = Replicas(self.cache, self.key, "p4", 4 << 20, 0, self.verify)
+
+    def verify(self, path, profile, n):
+        self.assertEqual((Path(path).read_bytes(), profile, n), (self.data, "cuda", 137))
+
+    def receive(self):
+        return self.service.receive(self.p, io.BytesIO(self.data))["version"]
+
+    def test_delivery_recovery_and_exact_removal(self):
+        stamp = self.receive()
+        self.assertEqual(self.cache.entry(self.scope, "automatic"), (self.path,137))
+        self.assertEqual(self.service.local(self.scope)[2], "cuda")
+        with self.assertRaises(LookupError):
+            self.cache.entry(self.scope, "automatic", original=True)
+        with self.assertRaises(LookupError):
+            self.cache.entry(self.scope, "named")
+        with self.assertRaises(ValueError):
+            self.receive()
+        with self.assertRaises(ValueError):
+            self.service.state("clear", self.p, "stale")
+        reopened = Replicas(self.cache, self.key, "p4", 4<<20, 0, self.verify)
+        self.assertEqual(reopened.state("resolve", self.p, ""), {"accepted":True, "version":stamp})
+        self.assertEqual(reopened.state("clear", self.p, stamp)["removed"], len(self.data))
+        self.assertFalse(self.path.exists())
+        self.assertTrue(reopened.state("resolve", self.p, "")["accepted"])
+        with self.assertRaises(ValueError):
+            self.receive()
+
+    def test_failed_or_partial_copy_and_late_retry(self):
+        for content in (self.data[:-1], b"?"*len(self.data)):
+            with self.assertRaises(ValueError):
+                self.service.receive(self.p, io.BytesIO(content))
+            self.assertFalse(self.path.exists())
+        self.assertFalse(list(self.pool.glob(".pcc-incoming-*")))
+        self.assertFalse(self.service.state("resolve", self.p, "")["accepted"])
+        with self.assertRaises(ValueError):
+            self.receive()
+
+    def test_replacement_and_eviction(self):
+        stamp = self.receive()
+        self.path.unlink()
+        self.path.write_bytes(self.data)
+        self.path.chmod(0o600)
+        with self.assertRaises(ValueError):
+            self.service.state("clear", self.p, stamp)
+        with self.assertRaises(ValueError):
+            self.cache.entry(self.scope, "automatic")
+        self.path.unlink()
+        self.assertFalse(self.service.state("status", self.p, stamp)["present"])
+
+    def test_space_limits_and_native_failure(self):
+        self.service.floor = 1<<62
+        with self.assertRaises(ValueError):
+            self.receive()
+        self.service.floor = 0
+        self.service.budget = len(self.data)-1
+        with self.assertRaises(ValueError):
+            self.receive()
+        self.service.budget += 1
+        def rejected(*args):
+            raise ValueError("bad checksum")
+        self.service.verify = rejected
+        with self.assertRaises(ValueError):
+            self.receive()
+        self.assertFalse(self.path.exists())
+
+    def test_loopback_requires_both_signatures_and_exact_length(self):
+        self.stack.enter_context(patch.dict(sys.modules, worker_meter=SimpleNamespace(sign=sign)))
+        token = secrets.token_hex(32)
+        session = SimpleNamespace(slot="slot", replicas=self.service)
+        port = self.stack.enter_context(serve(session, 0, token))
+
+        def post(op, p, data=b"", key=None, age=0):
+            raw = json.dumps([int(time.time()) - age, secrets.token_hex(32), op, p, ""])
+            headers = {"Authorization":"Bearer "+token, "PCC-Transfer":raw,
+                       "PCC-Signature":sign(key or self.key, "pcc-transfer-v1", raw)}
+            conn = HTTPConnection("127.0.0.1", port, timeout=4)
+            self.addCleanup(conn.close)
+            conn.request("POST","/internal/pcc-transfer",data,headers)
+            r = conn.getresponse()
+            buf = r.read()
+            if r.status != 200:
+                return r.status
+            if op == "export":
+                return buf
+            obj = json.loads(buf)
+            self.assertEqual(obj["signature"], sign(self.key,"pcc-transfer-reply-v1",[raw,obj["result"]]))
+            return obj["result"]
+
+        self.assertEqual(post("resolve",self.p,key=b"?"),409)
+        self.assertEqual(post("resolve",self.p,age=90),409)
+        self.assertEqual(post("capacity",dict(self.p,scope="../other")),409)
+        self.assertEqual(post("receive",self.p,b"tiny"),409)
+        self.assertTrue(post("receive",self.p,self.data)["accepted"])
+        self.assertTrue(post("resolve",self.p)["accepted"])
+        src = "b"*64
+        with sqlite3.connect(self.cache.catalogs[0]) as db:
+            db.execute("create table copy(scope,kind,content,tokens)")
+            db.execute("insert into copy values (?,'automatic',?,137)",(src,src))
+        file = self.pool/(src+".slot")
+        file.write_bytes(self.data)
+        file.chmod(0o600)
+        self.service.profile = "cuda"
+        p = dict(scope=src,tokens=137,bytes=len(self.data),version=version(file.stat()),profile="cuda")
+        self.assertEqual(post("describe",p),{"sha":self.p["sha"]})
+        self.assertEqual(post("export",p),self.data)
+        self.assertEqual(post("export",dict(p,scope=self.scope)),409)

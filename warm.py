@@ -10,8 +10,17 @@ from fleet import QCODEX, branch, helper, metrics, read_thread, run, session
 from journal import journal, reconcile_preparations, summary, usage
 
 
-async def quote(thread, turn, *, saved_branch=False):
-    row = await helper("prepare-cpu", thread, "--turn", turn, "--json")
+def cpu_group(host):
+    if not isinstance(host, str) or not re.fullmatch("[a-z0-9]+(?:-[a-z0-9]+)*", host):
+        raise ValueError("Choose a destination machine such as r730.")
+    return f"qwen4-{host}-cpu"
+
+
+async def quote(thread, turn, *, saved_branch=False, cpu_host=None):
+    options = ["--target", cpu_group(cpu_host)] if cpu_host else []
+    row = await helper("prepare-cpu", thread, "--turn", turn, "--json", *options)
+    if cpu_host and row["model"] != cpu_group(cpu_host):
+        raise ValueError("The quote is for a different CPU. No request sent.")
     if not saved_branch:
         return row
     offer = row.get("branch")
@@ -56,7 +65,7 @@ def checked_branch_charge(offer, receipt, answer):
 
 
 async def prepare(thread, max_input, max_chars, ttl, *, max_cc=None, fork_ready=False,
-                  saved_branch=False, client=None):
+                  saved_branch=False, client=None, cpu_host=None):
     """Return settled CC, including zero on a verified duplicate. None means skipped."""
     parent = thread["id"]
     turn = thread["turns"][-1]
@@ -64,15 +73,19 @@ async def prepare(thread, max_input, max_chars, ttl, *, max_cc=None, fork_ready=
     if turn["status"] != "completed" or thread["modelProvider"] != "ncodex_webos":
         return
     terminal = thread.get("source") == "cli"
+    if cpu_host and not saved_branch:
+        raise ValueError("Use --cpu with --branch to select the machine for a saved answer.")
     if saved_branch and (not terminal or fork_ready):
         raise ValueError("Use --branch on a terminal GPU turn without --fork-ready")
     if terminal:
         if fork_ready:
             raise ValueError("For terminal chats use --max-cc to authorize preparation")
-        row = await quote(parent, anchor, saved_branch=saved_branch)
+        row = await quote(parent, anchor, saved_branch=saved_branch, cpu_host=cpu_host)
         print(row["model"], "saved branch" if saved_branch else "/btw", cost(row), flush=True)
         if max_cc is None:
             flags = " --branch" if saved_branch else ""
+            if cpu_host:
+                flags += f" --cpu {cpu_host}"
             if row.get("saved_tokens", 0) >= max_input:
                 flags += f" --max-input {min(321024, row['saved_tokens'] + 1)}"
             size = sum(len(str(t["items"])) for t in thread["turns"])
@@ -101,7 +114,7 @@ async def prepare(thread, max_input, max_chars, ttl, *, max_cc=None, fork_ready=
     if metrics(gpu_usage)["input_tokens"] + gpu_usage["accepted"] > max_input:
         print("Skipped large GPU turn", flush=True)
         return
-    cpu = gpu_usage["workers"][0][:-3] + "cpu"
+    cpu = cpu_group(cpu_host) if cpu_host else gpu_usage["workers"][0][:-3] + "cpu"
     if terminal and row["model"] != cpu:
         raise RuntimeError("Quoted CPU does not match the GPU turn")
     if cpu not in {g["id"] for g in await helper("models", "--json")}:
@@ -233,6 +246,7 @@ async def watch(args):
                             fork_ready=args.fork_ready,
                             saved_branch=saved_branch,
                             client=c,
+                            cpu_host=getattr(args, "cpu", None),
                         ),
                         1200,
                     )
@@ -257,6 +271,7 @@ if __name__ == "__main__":
     p.add_argument("--socket", help="Read turns from this local app-server Unix socket")
     p.add_argument("--once", action="store_true", help="Only check the latest turn now")
     p.add_argument("--turn", help="Only check this turn, provided it is still latest")
+    p.add_argument("--cpu", metavar="HOST", help="Use an already copied parent with --branch")
     p.add_argument("--branch", action="store_true",
                    help="Prepare saved qtree c branches. Default prepares terminal /btw --cpu.")
     mode = p.add_mutually_exclusive_group()

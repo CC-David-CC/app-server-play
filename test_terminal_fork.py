@@ -140,7 +140,7 @@ class TerminalFork(IsolatedAsyncioTestCase):
             quote.assert_not_awaited()
             with self.assertRaisesRegex(ValueError, "changed"):
                 await workspace.ask(c, t, last, "cpu", "Question")
-            quote.assert_awaited_once_with("parent", "latest")
+            quote.assert_awaited_once_with("parent", "latest", cpu_host=None)
         c.request.assert_not_awaited()
 
     async def test_scoped_tree_follows_forks_without_reading_unrelated_turns(self):
@@ -201,3 +201,38 @@ class TerminalFork(IsolatedAsyncioTestCase):
         console.assert_not_called()
         self.assertEqual(len(issues), 1)
         self.assertIn("gone", issues[0])
+
+
+class RemoteBranch(IsolatedAsyncioTestCase):
+    async def test_copy_or_target_price_missing_stops_before_fork(self):
+        latest = {"status":"completed","id":"latest"}
+        thread = dict(id="p", source="cli", model="qwen4-a-gpu", turns=[latest])
+        client = AsyncMock()
+        with patch.object(workspace,"usage",return_value=dict(workers=["qwen4-a-gpu"])), patch.object(
+                workspace,"quote",return_value=dict(model="qwen4-a-cpu")) as price:
+            with self.assertRaisesRegex(ValueError, "changed"):
+                await workspace.ask(client,thread,latest,"cpu","test",cpu_host="b")
+            price.assert_awaited_once_with("p","latest",cpu_host="b")
+            client.request.assert_not_awaited()
+
+    async def test_explicit_destination_preserves_the_gpu_root(self):
+        latest = {"status":"completed","id":"latest"}
+        thread = dict(id="p",source="cli",model="qwen4-a-gpu",turns=[latest],cwd="/example")
+        client = AsyncMock()
+        with patch.object(workspace,"usage",side_effect=[dict(workers=["qwen4-a-gpu"]),
+                dict(workers=["qwen4-b-cpu"])]), patch.object(
+                workspace,"quote",return_value=dict(model="qwen4-b-cpu")),patch.object(
+                workspace,"helper",return_value=[dict(id="qwen4-b-cpu")]),patch.object(
+                workspace,"branch",return_value="child") as fork,patch.object(
+                workspace,"run",return_value=("turn","test")),patch.object(workspace,"summary",return_value="ok"):
+            result = await workspace.ask(client,thread,latest,"cpu","test",cpu_host="b")
+            self.assertEqual(result,("child","test","ok"))
+            fork.assert_awaited_once_with(client,"/example","qwen4-b-cpu","p","latest",
+                                          side=True,terminal_cpu=True)
+
+    async def test_control_label_bound_to_the_exact_preparation_turn(self):
+        t = dict(id="worker",forkedFromId="parent",updatedAt=1,model="qwen4-b-cpu",
+                 turns=[dict(id="turn",items=[],status="interrupted")])
+        for controls,expected in [(set(),"interrupted"),({("parent","worker","other")},"interrupted"),
+                                  ({("parent","worker","turn")},"check i on parent")]:
+            self.assertIn(expected,next(workspace.flatten({"worker":t},controls))[2])

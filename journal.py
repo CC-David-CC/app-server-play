@@ -25,6 +25,17 @@ def journal(root=ROOT):
         yield db
 
 
+def active_controls():
+    """A separate app server can report an unfinished preparation as interrupted."""
+    with journal() as db:
+        return set(db.execute(
+            """SELECT parent,child,turn FROM preparation
+               WHERE state='running' AND child IS NOT NULL AND turn IS NOT NULL
+               AND cpu LIKE '%/branch' AND started>=?""",
+            (int(time.time()) - 1200,),
+        ))
+
+
 def index(threads):
     with journal() as db:
         for thread in threads.values():

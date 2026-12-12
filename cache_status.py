@@ -18,6 +18,8 @@ def describe(row, turn=None):
     lines = ["Managed disk copies for this thread"]
     for copy in row["copies"]:
         kind = {"automatic": "Temporary", "named": "Named tip"}[copy["kind"]]
+        if copy.get("transferred"):
+            kind = "Temporary LAN copy"
         text = f"{copy['worker']} · {kind} · {copy['bytes'] / (1 << 20):,.1f} MiB"
         if copy.get("tokens"):
             text += f" · {copy['tokens']:,} saved tokens"
@@ -32,7 +34,7 @@ def describe(row, turn=None):
         lines.append("Unmanaged · " + ", ".join(row["unsupported"]))
     if row["busy"]:
         lines.append("A request is still settling.")
-    if cpu := row.get("cpu_ram"):
+    for cpu in ([row["cpu_ram"]] if row.get("cpu_ram") else []) + row.get("replica_ram", []):
         if turn and cpu["turn"] != turn:
             lines.append("The current CPU inventory belongs to a different GPU turn.")
         else:
@@ -44,7 +46,10 @@ def describe(row, turn=None):
             )
             if missing == "unknown":
                 lines.append(f"Checked {cpu['checked']} of {cpu['total']} CPU workers. Others busy or unavailable.")
-            if cpu["branch"]:
+            if cpu in row.get("replica_ram", []):
+                host = cpu["worker"].removeprefix("qwen4-").removesuffix("-cpu")
+                lines.append(f"Select this copy with qtree --root {row['thread']} --cpu {host}.")
+            elif cpu["branch"]:
                 lines.append("For a short saved answer, try c with matching workspace settings.")
             elif missing == "cold":
                 lines.append("A first c answer can take minutes. Use P to review preparation for a terminal chat.")

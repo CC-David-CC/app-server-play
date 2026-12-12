@@ -292,7 +292,15 @@ def main():
     worker_meter.recover_pending()
     service = Service()
     slot = os.environ["PCC_METER_SLOT"]
-    credential = worker_meter.sign((folder / "key").read_bytes(), "cpu-http-v1", slot)
+    key = (folder / "key").read_bytes()
+    credential = worker_meter.sign(key, "cpu-http-v1", slot)
+    if os.environ.get("PCC_TRANSFER_BUDGET_BYTES"):
+        from replica import Replicas
+        service.replicas = Replicas(
+            service.cache, key, os.getenv("PCC_TEST_PROFILE", "cuda"),
+            int(os.environ["PCC_TRANSFER_BUDGET_BYTES"]),
+            int(os.environ["PCC_TRANSFER_MIN_FREE_BYTES"]),
+        )
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     with serve(service, int(os.environ["PCC_CPU_PORT"]), credential):

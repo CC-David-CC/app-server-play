@@ -172,6 +172,47 @@ qtree send surface13-8 THREAD_UUID TURN_UUID --model qwen4-llm-60-gpu --prompt '
 
 Add `--send` to start a new paid thread on that machine. Use `--repo PATH --task NAME` together to give it a new Git worktree there. The destination needs its own login and clone. Review the selected text for sensitive data before sending. This transfers text over SSH. Running processes, model checkpoints, credentials and uncommitted files stay on the source.
 
+### Use another machine's CPU for this GPU chat
+
+Requires Qcodex 0.174.8 and a WebOS account with checkpoint transfers enabled.
+The chat stays on the original Surface. Only the model state is copied to the
+selected machine. Get the thread ID from `/cache` in the GPU chat and
+request a free quote in another terminal on the same Surface.
+
+```bash
+qcodex copy THREAD_UUID --to r730
+```
+
+The quote covers the full automatic text checkpoint from the latest GPU
+turn. At 1 CC per MiB rounded up once, a 188.61 MiB checkpoint costs 189 CC.
+Review the price and run the printed command with its confirmation and
+`--max-cc` within five minutes. If the client disconnects, look up the
+original receipt with `qcodex copy THREAD_UUID --status JOB_UUID`. A held
+order is still waiting for verification. An existing copy costs zero to
+keep using until it expires. The original stays in place.
+
+```bash
+qtree --root THREAD_UUID --cpu r730
+```
+
+Select the latest GPU turn. Press **i** to see both machines' disk and
+memory status. Press **c** for a paid read-only CPU branch on r730.
+**Shift+P** offers optional preparation of that branch's instructions.
+A first branch can take minutes when the CPU must process those instructions.
+Preparation moves this wait earlier and incurs a separate charge. For the
+same preparation quote from the command line, run the following command.
+
+```bash
+qtree warm THREAD_UUID --branch --once --cpu r730
+```
+
+Without `--cpu`, **c** uses the GPU machine's local CPU. Lowercase **p**
+continues to prepare local terminal side questions. A missing destination
+copy never triggers a paid transfer. The current transfer supports GPU text
+parents and CPU answers. It does not copy the app server, terminal history,
+images, tool access, or project files. `/cache clear` includes verified
+temporary LAN copies. If a worker is busy, check again after the turn.
+
 For a checkpoint transfer cost preview, use `qtree quote llm-60 r730 --bytes 5829874588`. This shows the one-time LAN fee separately from inference. `qtree send` is a text handoff and does not transfer a model checkpoint.
 
 See the [app-server protocol](https://learn.chatgpt.com/docs/app-server), [Git worktrees](https://git-scm.com/docs/git-worktree), [Qcodex commands](https://github.com/CC-David-CC/codex/blob/qcodex/worker-placement/qcodex/README.md) and [measured worker handoffs](https://github.com/CC-David-CC/WebOS/blob/webos/metered-inference/deploy/INFERENCE-PRICING.md).

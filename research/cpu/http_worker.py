@@ -89,6 +89,13 @@ def serve(session, port, credential):
             auth = self.headers.get_all("Authorization", [])
             if len(auth) != 1 or not hmac.compare_digest(auth[0].encode(), key):
                 return self.error(401)
+            if self.path == "/internal/pcc-transfer" and getattr(session, "replicas", None):
+                if not busy.acquire(False):
+                    return self.error(429)
+                try:
+                    return session.replicas.handle(self, worker_meter)
+                finally:
+                    busy.release()
             inspect = self.path == "/internal/pcc-ram"
             if not inspect and self.path not in ("/chat/completions", "/v1/chat/completions"):
                 return self.error(404)

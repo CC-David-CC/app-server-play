@@ -258,3 +258,17 @@ class Warming(IsolatedAsyncioTestCase):
             self.assertIn("920 CC", report)
             self.assertNotIn("completed", report)
         self.assertFalse(self.paid)
+
+
+class RemotePrice(IsolatedAsyncioTestCase):
+    async def test_destinations_are_explicit(self):
+        with patch.object(warm, "helper", return_value=dict(model="qwen4-wrong-cpu")) as client:
+            with self.assertRaisesRegex(ValueError, "different CPU"):
+                await warm.quote("id", "turn", saved_branch=True, cpu_host="r730")
+            client.assert_awaited_once_with("prepare-cpu", "id", "--turn", "turn", "--json",
+                                            "--target", "qwen4-r730-cpu")
+        with self.assertRaisesRegex(ValueError, "with --branch"):
+            await warm.prepare(chat(),10000,100000,3600,cpu_host="llm-60")
+        for host in ("", "../file", "two hosts", "--option"):
+            with self.assertRaises(ValueError):
+                warm.cpu_group(host)

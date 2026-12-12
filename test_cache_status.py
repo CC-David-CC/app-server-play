@@ -53,3 +53,14 @@ class DiskInventory(unittest.IsolatedAsyncioTestCase):
         text = cache_status.describe(row)
         self.assertIn("c branch unknown", text)
         self.assertNotIn("cold", text)
+
+    def test_separate_imported_parent_and_local_reader(self):
+        ram = dict(worker="qwen4-b-cpu", turn="first", parent=8192, btw=0,
+                   branch=1004, checked=1, total=1)
+        row = dict(thread="root", replica_ram=[ram], unavailable=[], unsupported=[], busy=False,
+                   copies=[dict(worker="qwen4-b-cpu", transferred=True,kind="automatic",bytes=100)],
+                   storage_cc_per_day=0)
+        status = cache_status.describe(row, "first")
+        self.assertIn("Temporary LAN copy", status)
+        self.assertIn("--root root --cpu b", status)
+        self.assertNotIn("--cpu b", cache_status.describe(row, "second"))
