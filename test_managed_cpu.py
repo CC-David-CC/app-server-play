@@ -6,7 +6,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from types import SimpleNamespace
 
 from research.cpu.managed import ManagedParent, ReadOnlyBranch
@@ -355,6 +355,49 @@ class ManagedTest(unittest.TestCase):
         self.assertIsNone(self.cache.retained)
 
 class SaveTest(unittest.TestCase):
+    def test_native_floor_allows_small_save_and_rechecks_free_space(self):
+        from research.cpu.save_pool import save
+
+        floor, budget = 16 << 30, 8 << 30
+        def write(action, path):
+            Path(path).write_bytes(b"new")
+            return {"tokens": 4}
+
+        args = ["strata", "--serve", "--session-min-free-mib", "16384"]
+        engine = SimpleNamespace(proc=SimpleNamespace(args=args), session_file=Mock(side_effect=write))
+        with tempfile.TemporaryDirectory() as root, patch("research.cpu.save_pool.shutil.disk_usage") as usage:
+            target = Path(root) / ("a" * 64 + ".slot")
+            usage.return_value.free = floor + (1 << 30)
+            self.assertEqual(save(engine, target, budget, floor)["tokens"], 4)
+            self.assertEqual(target.read_bytes(), b"new")
+            target.write_bytes(b"old")
+            usage.side_effect = [SimpleNamespace(free=floor + 10), SimpleNamespace(free=floor - 1)]
+            with self.assertRaises(ValueError):
+                save(engine, target, budget, floor)
+            self.assertEqual(list(Path(root).iterdir()), [target])
+            self.assertEqual(target.read_bytes(), b"old")
+            usage.side_effect = None
+            usage.return_value.free = floor
+            with self.assertRaises(ValueError):
+                save(engine, target, budget, floor)
+            self.assertEqual(engine.session_file.call_count, 2)
+
+    def test_missing_weak_or_ambiguous_floor_requires_full_reserve(self):
+        from research.cpu.save_pool import save
+
+        flag = "--session-min-free-mib"
+        engine = SimpleNamespace(session_file=Mock())
+        with tempfile.TemporaryDirectory() as root, patch("research.cpu.save_pool.shutil.disk_usage") as usage:
+            usage.return_value.free = 21 << 30
+            target = Path(root) / ("b" * 64 + ".slot")
+            for opts in ([], [flag], [flag, "0"], [flag, "16383"], [flag, "-1"], [flag, "bad"],
+                         [flag, "16384", flag, "0"], [flag, "16384", flag + "=0"]):
+                engine.proc = SimpleNamespace(args=["strata", "--serve", *opts])
+                with self.subTest(opts=opts), self.assertRaises(ValueError):
+                    save(engine, target, 8 << 30, 16 << 30)
+            engine.session_file.assert_not_called()
+            self.assertFalse(target.exists())
+
     def test_private_pool_replacement_eviction_and_failure(self):
         from research.cpu.save_pool import save
 

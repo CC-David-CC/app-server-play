@@ -1,0 +1,14 @@
+# Per-user pcc-continuation-N.service.d/75-storage.conf
+# Replace the mount path with the filesystem holding PCC_CHECKPOINT_DIRECTORY.
+# The service EnvironmentFile supplies M and PCC_CHECKPOINT_DIRECTORY.
+[Unit]
+StartLimitIntervalSec=0
+
+[Service]
+Restart=on-failure
+RestartSec=15s
+ExecStartPre=/usr/bin/mountpoint --quiet /mnt/pcc-storage
+ExecStartPre=/usr/bin/test -d ${PCC_CHECKPOINT_DIRECTORY}
+ExecStartPre=/usr/bin/test -r ${M}/model/trunk40.gguf
+ExecStartPre=/usr/bin/test -r ${M}/adapter/Qwen4-35B-A3B-Loop.safetensors
+ExecStartPre=/usr/bin/test -r ${M}/engram/BF16.gguf

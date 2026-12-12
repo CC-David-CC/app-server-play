@@ -79,3 +79,43 @@ answers are outside these shared prefixes. A short CPU follow-up can reuse
 the same prefix after resolving its original GPU turn within the account.
 The read-only continuation limit is 1,280 tokens including output. Compact
 native exports retain their 1,024-token limit.
+
+## PCC startup and disk checks
+
+The Linux CPU reader runs as a systemd user service. Each instance has its
+own loopback port and meter identity. Enable it on the user's default target
+and enable lingering for the service account so boot can start it before login.
+For a shared table built in RAM, require the table service and order the
+readers after it. Confirm that the source weights survive reboot.
+
+[Example storage drop-in](cpu/startup.conf.example) shows how to wait for a
+late disk. Replace the mount path with the actual filesystem that holds the
+private checkpoint directory. The service supplies the weights path in
+`M` and an existing directory in `PCC_CHECKPOINT_DIRECTORY`. The pre-start
+checks run before the worker binds its port. If one fails, systemd retries
+in 15 seconds. A failed mount still needs to be fixed. The checks never
+create a cache on the underlying root filesystem.
+
+Run this read-only check as the service account after installation or a restart.
+Substitute the expected CPU slot count and the specific old units on that host.
+
+```bash
+python3 research/cpu/check_startup.py --slots 1 --retired old-cpu.service old-meter.service
+```
+
+The check verifies persistent enablement, lingering, restart policy, running
+processes, unique ports and worker identities. Each reader must reject a
+credential-free request with HTTP 401. It also verifies that each listed
+retired unit is inactive and persistently masked. It cannot prove a physical
+boot or a successful inference. Test the latter by asking a CPU question
+about a newly saved GPU response and checking its disk token count.
+
+For older Strata engines using [the Python checkpoint pool](cpu/save_pool.py),
+the whole pool's capacity and the amount of free disk to preserve are
+separate settings. A compatible engine started with
+`--session-min-free-mib 16384` calculates the exact serialized size before
+writing and reserves 16 GiB beyond that file. The Python wrapper checks the
+remaining free space again before publishing. Without a matching native
+setting it requires room for the maximum possible file. Eviction still uses
+the configured pool limit. A disk refusal can leave a usable GPU answer
+without a CPU checkpoint. Check `/cache` before asking a side question.

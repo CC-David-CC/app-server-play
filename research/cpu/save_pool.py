@@ -8,6 +8,21 @@ import stat
 import uuid
 
 
+def native_reserve(engine, floor):
+    """Strata SAVE checks the exact serialized size before opening the temporary file."""
+    args = getattr(getattr(engine, "proc", None), "args", None)
+    flag = "--session-min-free-mib"
+    if not isinstance(args, (list, tuple)) or "--serve" not in args:
+        return False
+    options = [arg for arg in args if isinstance(arg, str) and arg.startswith(flag)]
+    if options != [flag]:
+        return False
+    i = args.index(flag) + 1
+    return (i < len(args) and isinstance(args[i], str)
+            and re.fullmatch("[0-9]{1,10}", args[i]) is not None
+            and int(args[i]) * (1 << 20) >= floor)
+
+
 def save(engine, target, budget, floor):
     """Publish only a complete save. Keep RAM and GPU service independent of disk space."""
     directory = target.parent
@@ -18,8 +33,11 @@ def save(engine, target, budget, floor):
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         info = os.fstat(fd)
+        # The pool limit covers all copies. On older profiles without a verified
+        # native floor we still reserve the maximum possible file before SAVE.
+        required = 1 if native_reserve(engine, floor) else budget
         if (info.st_uid != os.getuid() or info.st_mode & 0o077
-                or shutil.disk_usage(directory).free < floor + budget):
+                or shutil.disk_usage(directory).free < floor + required):
             raise ValueError("Insufficient private checkpoint space")
         temporary = directory / (".pending-" + uuid.uuid4().hex)
         try:
