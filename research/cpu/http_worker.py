@@ -32,6 +32,11 @@ def serve(session, port, credential):
         def log_message(self, *args):
             pass
 
+        def end_headers(self):
+            if getattr(session, "slot", None):
+                self.send_header("X-PCC-Slot", session.slot)
+            super().end_headers()
+
         def reply(self, status, body):
             output = json.dumps(body).encode()
             self.send_response(status)
@@ -52,6 +57,27 @@ def serve(session, port, credential):
                     )
                 ),
             )
+
+        def stream_result(self, body, result):
+            # Short text completions are finalized before publishing the SSE response.
+            base = dict(id="chatcmpl-" + uuid.uuid4().hex, created=int(time.time()),
+                        object="chat.completion.chunk", model=body["model"])
+            usage = dict(prompt_tokens=result["inputs"], completion_tokens=result["outputs"],
+                         total_tokens=result["inputs"] + result["outputs"])
+            chunks = [
+                dict(base, choices=[dict(index=0, delta=dict(role="assistant", content=result["answer"]),
+                                          finish_reason=None)]),
+                dict(base, choices=[dict(index=0, delta={}, finish_reason=result["reason"])]),
+                dict(base, choices=[], usage=usage),
+            ]
+            data = "".join("data: " + json.dumps(chunk) + "\n\n" for chunk in chunks)
+            output = (data + "data: [DONE]\n\n").encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(output)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(output)
 
         def do_POST(self):
             try:
@@ -109,6 +135,8 @@ def serve(session, port, credential):
                     return self.error(503)
                 if cancelled(0) or result["reason"] == "cancelled":
                     return
+                if body.get("stream"):
+                    return self.stream_result(body, result)
                 self.reply(
                     200,
                     dict(

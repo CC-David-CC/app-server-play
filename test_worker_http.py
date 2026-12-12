@@ -35,19 +35,32 @@ class WorkerTransport(unittest.TestCase):
             raise TimeoutError
         return dict(answer="OK", reason="stop", inputs=7, outputs=1)
 
-    def post(self, model, token=None):
+    def post(self, model, token=None, *, stream=False):
         conn = HTTPConnection("127.0.0.1", self.port, timeout=5)
         self.addCleanup(conn.close)
         conn.request(
             "POST",
             "/chat/completions",
-            json.dumps(dict(model=model)),
+            json.dumps(dict(model=model, stream=stream)),
             {
                 "Authorization": "Bearer " + (token or self.key),
                 "Content-Type": "application/json",
             },
         )
         return conn
+
+    def test_stream_reports_slot_and_counts(self):
+        self.slot = "cpu-1"
+        with self.post("cpu", stream=True).getresponse() as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.getheader("X-PCC-Slot"), self.slot)
+            self.assertEqual(response.getheader("Content-Type"), "text/event-stream")
+            rows = [line[6:] for line in response.read().splitlines() if line.startswith(b"data: ")]
+        self.assertEqual(rows.pop(), b"[DONE]")
+        first, finish, stats = map(json.loads, rows)
+        self.assertEqual(first["choices"][0]["delta"]["content"], "OK")
+        self.assertEqual(finish["choices"][0]["finish_reason"], "stop")
+        self.assertEqual(stats["usage"]["total_tokens"], 8)
 
     def test_only_authenticated_requests_enter_the_session(self):
         self.assertEqual(self.post("cpu", "invalid").getresponse().status, 401)

@@ -109,7 +109,7 @@ Repeat the last command. The server stays up while each client requests a new th
 - An inference worker runs a model. Choosing `qwen4-llm-49-gpu` changes where Qwen processes a turn. The project stays on the app-server machine.
 - A Git server can exchange commits between clones. A second independent app server needs its own thread and enough task context to continue.
 
-Plain `/btw What tests are missing?` inherits the current model. On Qcodex, `/btw --gpu` and `/btw --cpu` select the corresponding processor on the same host when available. **Public CPU groups are in maintenance.** The new two-pass PCC handoff runs in the [checkpoint lab](research/README.md).
+Plain `/btw What tests are missing?` inherits the current model. On Qcodex, `/btw --gpu` and `/btw --cpu` select the corresponding processor on the same host when available. For a short text continuation, start on the GPU and check that it saved a compatible checkpoint first.
 
 ## 6. Browse a conversation and fork it
 
@@ -145,7 +145,7 @@ Run `qtree cache THREAD_UUID` to view a chat’s managed disk copies.
 In Qcodex, use `/cache` for this chat or `/cache clear` for a confirmation
 menu. Clearing keeps the transcript and named tips. A later reply can rebuild
 from available history and may cost additional input CC. A working copy in
-engine memory can still be reused. llm-49 and llm-60 GPUs report managed disk
+engine memory can still be reused. The llm-49, llm-60 and r730 GPUs report managed disk
 copies for new requests. Disk storage currently has no daily charge.
 
 Two separate lab commands give read-only estimates.
@@ -160,3 +160,29 @@ CC rates with `--parent-rate`, `--compact-rate` or `--full-rate`. The locator
 checks verified copies of the 128K synthetic exercise by SSH. It checks peers
 only on a local miss. Time estimates cover bytes on the wire only. Neither
 command moves data, prepares a worker or spends CC.
+
+## Ask a short CPU question about GPU work
+
+Start on the GPU with thinking off. After the reply finishes, use `/cache` to
+check that the GPU saved a copy. Try `/btw --cpu Repeat just the project code.`
+in the same Qcodex conversation. The selected CPU must be on the same machine.
+The worker verifies the saved tokens before it starts. A missing, cleared,
+expired or mismatched checkpoint stops the request. Continue on the GPU to
+create a fresh save. Each successful continuation has its own CC receipt.
+
+In this deployment the CPU accepts short text continuations with greedy
+decoding and at most 128 output tokens. Its new input and output together
+must fit within 1,024 tokens and the whole request must fit within 321,024.
+The worker preserves the side conversation instructions. These can add
+hundreds of new tokens even for a one-line question. A high reuse percentage
+alone does not predict a fast reply. The CPU returns text once decoding
+finishes. Use a GPU for new chats, tool use, images, thinking and long answers.
+
+The optional [CPU service](research/cpu/pcc_service.py) expects an authenticated
+[WebOS gateway](https://github.com/CC-David-CC/WebOS/tree/webos/chat-cache/scripts/webos_inference),
+a matching PCC model, tokenizer, chat template and compiled kernels.
+[ManagedParent](research/cpu/managed.py) checks the current private catalog
+and file identity before each RAM hit. [save_pool.py](research/cpu/save_pool.py)
+provides a size-limited save path for older GPU workers without native eviction.
+These files are for the inference hosts. The qtree installer only installs
+the client.

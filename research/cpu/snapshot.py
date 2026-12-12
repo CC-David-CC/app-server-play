@@ -29,7 +29,7 @@ M = Path(os.environ["M"])
 class Parent:
     """One verified native snapshot. Only the mutable state is copied per question."""
 
-    def __init__(self):
+    def __init__(self, path=None):
         lib.hold_state.restype = P
         lib.release_parent.argtypes = [P]
         lib.release_parent.restype = None
@@ -38,7 +38,7 @@ class Parent:
         lib.parent_rows.argtypes = [P, I, I, P, I, P]
         lib.clone_parent.argtypes = [P]
         try:
-            self.n = load()
+            self.n = load(path)
             self.ptr = lib.hold_state()
             if not self.ptr:
                 raise ValueError("Invalid retained state")
