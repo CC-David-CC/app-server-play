@@ -114,6 +114,30 @@ class ManagedTest(unittest.TestCase):
             self.get()
         self.loader.assert_not_called()
 
+    def test_ram_check_does_not_load_or_keep_cleared_copies_alive(self):
+        self.loader.side_effect = lambda path: SimpleNamespace(n=4)
+        self.cache.decoder = lambda p: SimpleNamespace(parent=p, n=4, ids=self.ids[:4])
+        info = self.slot.stat()
+        version = f"{info.st_dev}-{info.st_ino}-{info.st_ctime_ns}-{info.st_size}"
+        def probe(key=self.key, stamp=version, suffix=(5,)):
+            return self.cache.inventory(key, stamp, list(suffix))
+        cold = dict(parent=0, btw=0, branch=0)
+        self.assertEqual(probe(), cold)
+        self.loader.assert_not_called()
+        state, _ = self.get()
+        self.assertEqual(probe(), dict(parent=4, btw=0, branch=0))
+        side = SimpleNamespace(parent=state.parent, n=5, ids=self.ids)
+        self.cache.remember_side(side)
+        self.cache.remember_side(SimpleNamespace(parent=state.parent, n=7), readonly=True)
+        self.assertEqual(probe(), dict(parent=4, btw=1, branch=3))
+        self.assertEqual(probe(suffix=(6,)), dict(parent=4, btw=0, branch=3))
+        self.assertEqual(probe("b"*64), cold)
+        self.assertEqual(probe(stamp="replaced"), cold)
+        self.assertEqual(self.slot.stat().st_mtime_ns, info.st_mtime_ns)
+        self.slot.unlink()
+        self.assertEqual(probe(), cold)
+        self.loader.assert_called_once()
+
     def test_meter_and_cancel(self):
         meter = Mock(max_output=12)
         def ask(cancel):
@@ -212,6 +236,54 @@ class ManagedTest(unittest.TestCase):
                     dict(request, chat_template_kwargs={"enable_thinking":True})):
             with self.assertRaises(LookupError):
                 terminal_branch(bad, plan, render)
+
+    def test_prepare_exact_branch_environment_once_preserving_btw(self):
+        saved = [41, 248046, 23, 24]
+        self.loader.side_effect = None
+        self.loader.return_value = saved
+        self.cache.decoder = Sibling
+        info = self.slot.stat()
+        version = f"{info.st_dev}-{info.st_ino}-{info.st_ctime_ns}-{info.st_size}"
+        plan = dict(tokens=4, version=version)
+        branch = ReadOnlyBranch(4, version, saved[1:])
+        suffix = [248046] + [12] * 1003
+        btw = [12] * 790
+        meter = Mock(max_output=1)
+        prepare_side(self.cache, meter, self.key, plan, btw, lambda _: False)
+        meter.reset_mock()
+
+        def prepare(b=branch, tokens=suffix, cancel=lambda _: False):
+            return prepare_side(self.cache, meter, self.key, plan, tokens, cancel, branch=b)
+
+        with self.assertRaises(ValueError):
+            prepare(tokens=[12]*1152)
+        meter.authorize.assert_not_called()
+        self.assertEqual(prepare(), "stop")
+        meter.authorize.assert_called_once_with(1008, 1)
+        meter.accepted_token.assert_not_called()
+        meter.progress.assert_called_with(1008)
+        self.assertEqual(self.cache.readonly.ids, saved + suffix)
+        self.assertEqual(self.cache.retained[2].ids, saved + btw)
+        meter.reset_mock()
+        self.assertEqual(prepare(), "duplicate")
+        meter.begin_native.assert_not_called()
+        meter.resume.assert_not_called()
+        meter.progress.assert_not_called()
+        meter.close.assert_called_once()
+        for tok in (31, 42):
+            state, source = self.cache.restore(self.key, "automatic", suffix+[tok], 128, 1008, branch)
+            self.assertEqual((source, state.ids), ("host_ram", saved + suffix))
+        state, _ = self.cache.restore(self.key, "automatic", suffix[:-1]+[44, 42], 128, 1008, branch)
+        self.assertEqual(state.ids, saved)
+        checks = iter([False, False, True])
+        self.assertEqual(prepare(tokens=[248046, 33, 22], cancel=lambda _: next(checks)), "cancelled")
+        self.assertEqual(self.cache.readonly.ids, saved + suffix)
+        with self.assertRaises(LookupError):
+            prepare(ReadOnlyBranch(4, version, [248046, 23, 1]))
+        self.assertIsNone(self.cache.readonly)
+        self.slot.write_bytes(b"1234")
+        with self.assertRaises(LookupError):
+            prepare()
 
     def test_side_stops_before_the_first_question(self):
         items = [

@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 from transport import Client, connect
@@ -66,7 +67,14 @@ async def read_thread(client, thread):
 
 
 async def branch(client, folder, model, parent=None, through=None, side=False, program="qcodex",
-                 *, terminal_cpu=False):
+                 *, terminal_cpu=False, preparation=None):
+    command = ""
+    if preparation is not None:
+        proof, limit = preparation
+        if (not terminal_cpu or not isinstance(proof, str) or not re.fullmatch("[0-9a-f]{64}", proof)
+                or type(limit) is not int or not 1 <= limit <= 2400000):
+            raise ValueError("Expected a bounded read-only preparation quote")
+        command = f" prepare {proof} {limit}"
     if terminal_cpu and not (program == "qcodex" and parent and through and side
                              and model and model.endswith("-cpu")):
         raise ValueError("Select a saved GPU turn for a read-only terminal branch")
@@ -101,7 +109,7 @@ async def branch(client, folder, model, parent=None, through=None, side=False, p
                 raise RuntimeError("Unexpected approval policy for the read-only branch")
             items[1]["content"][0]["text"] += (
                 "\n\nThe saved tool definitions are historical context. Return text only. Do not use tools."
-                "\n\nQCodex read-only branch v1 " + through
+                "\n\nQCodex read-only branch v1 " + through + command
             )
         await client.request("thread/inject_items", dict(threadId=thread, items=items))
     return thread

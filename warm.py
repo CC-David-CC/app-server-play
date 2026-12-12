@@ -2,25 +2,61 @@
 
 import argparse
 import asyncio
+import re
 import time
 from pathlib import Path
 
 from fleet import QCODEX, branch, helper, metrics, read_thread, run, session
-from journal import journal, summary, usage
+from journal import journal, reconcile_preparations, summary, usage
 
 
-async def quote(thread, turn):
-    return await helper("prepare-cpu", thread, "--turn", turn, "--json")
+async def quote(thread, turn, *, saved_branch=False):
+    row = await helper("prepare-cpu", thread, "--turn", turn, "--json")
+    if not saved_branch:
+        return row
+    offer = row.get("branch")
+    if (row.get("action") != "quote-cpu" or row["thread"] != thread or row["turn"] != turn
+            or not isinstance(offer, dict)
+            or not re.fullmatch("[0-9a-f]{64}", str(offer.get("quote")))
+            or any(type(offer.get(k)) is not int for k in
+                   ("ram_cc", "disk_cc", "hold_cc", "max_new_tokens", "saved_tokens"))
+            or offer["saved_tokens"] != row["saved_tokens"] or offer["max_new_tokens"] != 1151
+            or not 0 < offer["ram_cc"] <= offer["disk_cc"] <= offer["hold_cc"] <= 2400000):
+        raise ValueError("No bounded preparation available for this saved branch")
+    return dict(offer, thread=thread, turn=turn, model=row["model"])
 
 
 def cost(row):
+    if "max_new_tokens" in row:
+        return (f"up to {row['ram_cc']:,} CC RAM or {row['disk_cc']:,} disk"
+                f" · hold {row['hold_cc']:,} CC")
     return (
         f"{row['ram_cc']:,} CC from RAM or {row['disk_cc']:,} from disk"
         f" · hold {row['hold_cc']:,} CC"
     )
 
 
-async def prepare(thread, max_input, max_chars, ttl, *, max_cc=None, fork_ready=False):
+def checked_branch_charge(offer, receipt, answer):
+    """A completed order is either measured prefill or a verified RAM duplicate."""
+    if (receipt.get("requests") != 1 or receipt.get("completed") != 1
+            or receipt["pending"] or receipt["workers"] != [offer["model"]]
+            or any(type(receipt[k]) is not int or receipt[k] < 0 for k in
+                   ("resident", "accepted", "host_ram", "local_disk", "evaluated", "cc"))
+            or receipt["resident"] or receipt["accepted"]):
+        raise RuntimeError("Unexpected branch preparation receipt")
+    fresh, charge = receipt["evaluated"], receipt["cc"]
+    ram, disk = receipt["host_ram"], receipt["local_disk"]
+    if answer == "PCC branch already prepared." and not (fresh or charge or ram or disk):
+        return 0
+    if (answer != "PCC branch prepared." or not 0 < fresh <= offer["max_new_tokens"]
+            or (ram and disk) or ram + disk != offer["saved_tokens"]
+            or not 0 < charge <= offer["ram_cc" if ram else "disk_cc"]):
+        raise RuntimeError("Unconfirmed branch preparation")
+    return charge
+
+
+async def prepare(thread, max_input, max_chars, ttl, *, max_cc=None, fork_ready=False,
+                  saved_branch=False, client=None):
     """Return settled CC, including zero on a verified duplicate. None means skipped."""
     parent = thread["id"]
     turn = thread["turns"][-1]
@@ -28,14 +64,22 @@ async def prepare(thread, max_input, max_chars, ttl, *, max_cc=None, fork_ready=
     if turn["status"] != "completed" or thread["modelProvider"] != "ncodex_webos":
         return
     terminal = thread.get("source") == "cli"
+    if saved_branch and (not terminal or fork_ready):
+        raise ValueError("Use --branch on a terminal GPU turn without --fork-ready")
     if terminal:
         if fork_ready:
             raise ValueError("For terminal chats use --max-cc to authorize preparation")
-        row = await quote(parent, anchor)
-        print(row["model"], cost(row), flush=True)
+        row = await quote(parent, anchor, saved_branch=saved_branch)
+        print(row["model"], "saved branch" if saved_branch else "/btw", cost(row), flush=True)
         if max_cc is None:
+            flags = " --branch" if saved_branch else ""
+            if row.get("saved_tokens", 0) >= max_input:
+                flags += f" --max-input {min(321024, row['saved_tokens'] + 1)}"
+            size = sum(len(str(t["items"])) for t in thread["turns"])
+            if size > max_chars:
+                flags += f" --max-chars {size}"
             print(
-                f"Quote only. To prepare, run qtree warm {parent} --once "
+                f"Quote only. To prepare, run qtree warm {parent} --once{flags} "
                 f"--turn {anchor} --max-cc {row['hold_cc']}",
                 flush=True,
             )
@@ -63,7 +107,7 @@ async def prepare(thread, max_input, max_chars, ttl, *, max_cc=None, fork_ready=
     if cpu not in {g["id"] for g in await helper("models", "--json")}:
         print("CPU unavailable", flush=True)
         return
-    key = (parent, anchor, cpu)
+    key = (parent, anchor, cpu + "/branch" if saved_branch else cpu)
     with journal() as db:
         got = db.execute(
             """INSERT INTO preparation(parent,anchor,cpu,started,state)
@@ -85,7 +129,27 @@ async def prepare(thread, max_input, max_chars, ttl, *, max_cc=None, fork_ready=
 
     print("Preparing", cpu, "at", anchor, flush=True)
     child = turn_id = None
+
+    def started(t):
+        nonlocal turn_id
+        turn_id = t
+        update("running", child, t)
+
     try:
+        if saved_branch:
+            child = await branch(client, thread["cwd"], cpu, parent, anchor, side=True,
+                                 terminal_cpu=True, preparation=(row["quote"], row["hold_cc"]))
+            turn_id, answer = await run(client, child, "Prepare the saved CPU branch.", started)
+            data = await usage(child, turn_id)
+            charge = checked_branch_charge(row, data, answer)
+            update("completed", child, turn_id, charge)
+            print(summary(data) if charge else "Already prepared in RAM · 0 CC", flush=True)
+            # Only the just-created control turn is hidden from normal browsing.
+            try:
+                await client.request("thread/archive", dict(threadId=child))
+            except (OSError, RuntimeError):
+                print("Preparation completed. Its control thread remains visible.", flush=True)
+            return charge
         if terminal:
             result = await helper(
                 "prepare-cpu",
@@ -121,11 +185,6 @@ async def prepare(thread, max_input, max_chars, ttl, *, max_cc=None, fork_ready=
         ) as c:
             child = await branch(c, folder, cpu, parent, anchor, side=True)
 
-            def started(t):
-                nonlocal turn_id
-                turn_id = t
-                update("running", child, t)
-
             turn_id, _ = await run(c, child, "Use no tools. Reply only READY.", started)
             row = await usage(child, turn_id)
             if row["workers"] != [cpu] or not metrics(row)["input_tokens"]:
@@ -133,8 +192,14 @@ async def prepare(thread, max_input, max_chars, ttl, *, max_cc=None, fork_ready=
             update("completed", child, turn_id, row["cc"])
             print(summary(row), flush=True)
             return row["cc"]
-    except BaseException:
+    except BaseException as exc:
         update("unconfirmed", child, turn_id)
+        if child and turn_id:
+            print(f"Check qcodex turn-usage --thread {child} --turn {turn_id} before retrying.", flush=True)
+            if isinstance(exc, Exception):
+                result = await reconcile_preparations(parent, anchor, child)
+                if result:
+                    print(f"Preparation {result[0]} · {result[1]:,} CC. Watcher stopped.", flush=True)
         raise
 
 
@@ -143,7 +208,9 @@ async def watch(args):
     last = None
     count = 0
     remaining = args.max_cc
-    async with session(".", socket=args.socket) as c:
+    saved_branch = getattr(args, "branch", False)
+    options = dict(program=[QCODEX, "--timeout", "915"]) if saved_branch else {}
+    async with session(".", socket=args.socket, **options) as c:
         while count < args.count and time.monotonic() < end:
             data = await read_thread(c, args.thread)
             if not data["turns"] and args.turn:
@@ -164,6 +231,8 @@ async def watch(args):
                             args.ttl,
                             max_cc=remaining,
                             fork_ready=args.fork_ready,
+                            saved_branch=saved_branch,
+                            client=c,
                         ),
                         1200,
                     )
@@ -188,6 +257,8 @@ if __name__ == "__main__":
     p.add_argument("--socket", help="Read turns from this local app-server Unix socket")
     p.add_argument("--once", action="store_true", help="Only check the latest turn now")
     p.add_argument("--turn", help="Only check this turn, provided it is still latest")
+    p.add_argument("--branch", action="store_true",
+                   help="Prepare saved qtree c branches. Default prepares terminal /btw --cpu.")
     mode = p.add_mutually_exclusive_group()
     mode.add_argument(
         "--max-cc",

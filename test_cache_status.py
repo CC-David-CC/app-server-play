@@ -39,3 +39,17 @@ class DiskInventory(unittest.IsolatedAsyncioTestCase):
             info["action"] = "clear"
             with self.assertRaises(ValueError):
                 await cache_status.inventory(thread)
+
+    async def test_cpu_preparation_only_applies_to_current_turn(self):
+        ram = dict(worker="qwen4-test-cpu", turn="latest", parent=30279, btw=0, branch=1004,
+                   checked=4, total=4)
+        row = dict(cpu_ram=ram, unavailable=[], unsupported=[], busy=False,
+                   copies=[dict(worker="gpu", kind="automatic", bytes=200)], storage_cc_per_day=0)
+        text = cache_status.describe(row, "latest")
+        self.assertIn("c branch 1,004 tokens", text)
+        self.assertIn("/btw cold", text)
+        self.assertNotIn("1,004", cache_status.describe(row, "older"))
+        ram.update(checked=3, branch=0)
+        text = cache_status.describe(row)
+        self.assertIn("c branch unknown", text)
+        self.assertNotIn("cold", text)

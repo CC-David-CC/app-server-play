@@ -118,11 +118,14 @@ def instruction_tokens(profile, render):
     return suffix
 
 
-def prepare_side(cache, meter, scope, plan, suffix, cancelled):
-    """Process only a locally installed template. Never run an output head or a tool."""
+def prepare_side(cache, meter, scope, plan, suffix, cancelled, *, branch=None):
+    """Process the verified instructions only. Never run an output head or a tool."""
     n = plan["tokens"]
-    if (type(n) is not int or meter.max_output != 1 or len(suffix) != 790
-            or not 4 <= n <= 321024 - len(suffix) - 1):
+    if (type(n) is not int or meter.max_output != 1
+            or (not branch and len(suffix) != 790)
+            or (branch and not 0 < len(suffix) <= BRANCH_CAPACITY - 129)
+            or not 4 <= n <= 321024 - len(suffix) - 1
+            or any(type(v) is not int or not 0 <= v < 248320 for v in suffix)):
         raise ValueError("Invalid preparation order")
     job = uuid.uuid4().hex
     finish = "failed"
@@ -132,7 +135,14 @@ def prepare_side(cache, meter, scope, plan, suffix, cancelled):
             finish = "cancelled"
             return finish
         try:
-            state, source = cache.for_preparation(scope, (n, plan["version"]), suffix)
+            state, source = cache.for_preparation(scope, (n, plan["version"]), suffix, branch)
+        except FileExistsError:
+            if not branch:
+                raise
+            # The streaming app server needs a completed turn for a verified
+            # no-op. Close the unused reservation with all counters zero.
+            finish = "stop"
+            return "duplicate"
         except (FileNotFoundError, ValueError) as exc:
             raise LookupError("Missing preparation parent") from exc
         meter.resume(source, n)
@@ -146,7 +156,7 @@ def prepare_side(cache, meter, scope, plan, suffix, cancelled):
         if cancelled(0):
             finish = "cancelled"
             return finish
-        cache.remember_side(state)
+        cache.remember_side(state, readonly=branch is not None)
         finish = "stop"
         return finish
     finally:
@@ -228,6 +238,9 @@ class Service:
         messages, tools, opts = openai_to_messages(payload)
         return self.tokenizer.encode(self.template.render(messages, tools, **opts), parse_special=True)
 
+    def inventory(self, scope, version):
+        return self.cache.inventory(scope, version, self.suffix)
+
     def invoke(self, body, cancelled):
         import worker_meter
 
@@ -248,7 +261,20 @@ class Service:
         if "pcc_branch" in req:
             if kind != "automatic":
                 raise LookupError("An automatic save is required")
-            ids, boundary, branch = terminal_branch(req, req.pop("pcc_branch"), self.render)
+            plan = req.pop("pcc_branch")
+            if "prepare" in plan:
+                plan = plan["prepare"]
+                if (meter.max_output != 1
+                        or req["messages"][-1].get("content") != "Prepare the saved CPU branch."
+                        or any(m["role"] == "assistant" for m in req["messages"][plan["side"]:])):
+                    raise ValueError("Expected a new branch preparation")
+                ids, boundary, branch = terminal_branch(req, plan, self.render)
+                suffix = ids[:boundary - branch.tokens]
+                finish = prepare_side(self.cache, meter, scope, plan, suffix, cancelled, branch=branch)
+                if finish == "duplicate":
+                    return dict(answer="PCC branch already prepared.", reason="stop", inputs=0, outputs=0)
+                return dict(answer="PCC branch prepared.", reason=finish, inputs=boundary, outputs=0)
+            ids, boundary, branch = terminal_branch(req, plan, self.render)
         else:
             ids = self.render(req)
             boundary = side_boundary(req, ids, self.render)

@@ -69,6 +69,36 @@ async def usage(thread, turn):
     return data
 
 
+async def reconcile_preparations(parent, anchor, only_child=None):
+    """Recover charges for interrupted control turns without sending another prompt."""
+    with journal() as db:
+        entries = db.execute(
+            """SELECT cpu,child,turn FROM preparation WHERE parent=? AND anchor=?
+               AND state='unconfirmed' AND child IS NOT NULL AND turn IS NOT NULL""",
+            (parent, anchor),
+        ).fetchall()
+    for cpu, child, turn in entries:
+        if only_child is not None and child != only_child:
+            continue
+        try:
+            data = await usage(child, turn)
+        except (RuntimeError, ValueError, OSError):
+            continue
+        if (data.get("workers") != [cpu.partition("/")[0]] or data.get("pending") != 0
+                or data.get("requests") != 1 or data.get("completed") not in (0, 1)
+                or type(data.get("cc")) is not int or data["cc"] < 0):
+            continue
+        state = "interrupted" if data["completed"] == 0 else "settled, preparation unverified"
+        with journal() as db:
+            changed = db.execute(
+                """UPDATE preparation SET state=?,cc=? WHERE parent=? AND anchor=? AND cpu=?
+                   AND child=? AND turn=? AND state='unconfirmed'""",
+                (state, data["cc"], parent, anchor, cpu, child, turn),
+            ).rowcount
+        if changed and only_child is not None:
+            return state, data["cc"]
+
+
 def summary(r):
     m = metrics(r)
     return (
@@ -93,8 +123,10 @@ def recommend(thread, turn):
         ).fetchall()
     result = []
     for model, state, started, cc in warm:
+        processor, _, profile = model.partition("/")
+        label = "saved c branch" if profile == "branch" else "side question"
         result.append(
-            f"{model} preparation {state}, started {int(time.time() - started)}s ago"
+            f"{processor} · {label} preparation {state}, started {int(time.time() - started)}s ago"
             + (f", {cc} CC" if cc is not None else "")
         )
     seen = {}
@@ -109,12 +141,10 @@ def recommend(thread, turn):
             result.append(
                 f"{label} measured here: {name} ({r['elapsed_ms'] / 1000:.2f}s, {r['cc']} CC)"
             )
-    elif any(state == "completed" for _, state, _, _ in warm):
-        result.append(
-            "Try CPU for a short text question if this is still the latest GPU save."
-        )
     elif any(state == "running" for _, state, _, _ in warm):
         result.append("Wait for preparation to finish before asking the CPU.")
+    elif any(state == "completed" for _, state, _, _ in warm):
+        result.append("Try CPU for a short question if the matching instructions are still in RAM.")
     else:
         result.append("No measured child answers yet. For a cold start, try GPU.")
     return "\n".join(

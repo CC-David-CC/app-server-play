@@ -85,6 +85,35 @@ class ManagedParent:
         else:
             self.retained = stamp, parent, state
 
+    def inventory(self, scope, version, instructions):
+        """Report this scope's reusable prefixes without loading or touching the LRU."""
+        if not HEX.fullmatch(scope):
+            raise ValueError("Invalid checkpoint scope")
+        cold = dict(parent=0, btw=0, branch=0)
+        if self.retained is None:
+            return cold
+        stamp, parent, side = self.retained
+        if stamp[:2] != (scope, "automatic"):
+            return cold
+        # A cleared, replaced or expired file invalidates even retained RAM.
+        try:
+            path, n = self.entry(scope, "automatic")
+            info = path.lstat()
+            private(info)
+        except (FileNotFoundError, LookupError, ValueError):
+            return cold
+        if (stamp[2:] != (path.name, info.st_dev, info.st_ino, info.st_size,
+                           info.st_mtime_ns, info.st_ctime_ns)
+                or n != parent.n
+                or (version and version != f"{info.st_dev}-{info.st_ino}-{info.st_ctime_ns}-{info.st_size}")
+                or (self.max_idle and time.time() - info.st_mtime >= self.max_idle)):
+            return cold
+        btw = (side.n - n if side is not None and side.parent is parent
+               and instructions and side.ids[n:] == instructions else 0)
+        branch = self.readonly
+        return dict(parent=n, btw=btw, branch=(
+            branch.n - n if branch is not None and branch.parent is parent else 0))
+
     def restore(self, scope, kind, ids, maximum, boundary=None, branch=None):
         offset = branch.tokens if branch else 0
         if branch and (kind != "automatic" or not branch.version or not boundary
@@ -94,13 +123,14 @@ class ManagedParent:
             raise ValueError("Invalid continuation limits")
         return self._load(scope, kind, ids, maximum, boundary, None, branch)
 
-    def for_preparation(self, scope, expected, suffix):
+    def for_preparation(self, scope, expected, suffix, branch=None):
         """Only for a signed prefill order. No decoding or answer is possible here."""
         n, version = expected
+        limit = BRANCH_CAPACITY - 129 if branch else 896
         if (type(n) is not int or not 4 <= n <= 321024 - len(suffix) - 1
-                or not 0 < len(suffix) <= 896 or not version):
+                or not 0 < len(suffix) <= limit or not version):
             raise ValueError("Invalid preparation bounds")
-        return self._load(scope, "automatic", suffix, 1, None, expected)
+        return self._load(scope, "automatic", suffix, 1, None, expected, branch)
 
     def _load(self, scope, kind, ids, maximum, boundary, expected, branch=None):
         # The engine and clear API use an exclusive flock for save, eviction and unlink.
@@ -129,9 +159,12 @@ class ManagedParent:
             side = self.retained[2] if hot else None
             if not hot:
                 self.readonly = None
-            if expected is not None and side is not None and side.ids[n:] == ids:
-                raise FileExistsError("Already prepared")
             candidate = self.readonly if branch else side
+            if (expected is not None and candidate is not None and candidate.parent is parent
+                    and candidate.ids[n:] == ids):
+                if branch and not branch.matches(candidate.ids[:n]):
+                    raise LookupError("Mismatched preparation history")
+                raise FileExistsError("Already prepared")
             use_side = (candidate is not None and candidate.parent is parent
                         and n < candidate.n < offset + len(ids) and candidate.n == boundary
                         and candidate.ids[offset:] == ids[:candidate.n - offset])

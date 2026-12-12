@@ -13,7 +13,7 @@ from pathlib import Path
 
 from cache_status import status as cache_status
 from fleet import QCODEX, ReceiptPending, branch, helper, read_thread, run, session
-from journal import index, recommend, summary, usage
+from journal import index, recommend, reconcile_preparations, summary, usage
 from warm import cost, quote
 
 
@@ -295,7 +295,7 @@ async def ui(screen, c, root, rows, socket=None, issues=None):
         line(
             screen,
             1,
-            "f continue on fork   c CPU side   g GPU side   w new worktree   p prepare CPU",
+            "f fork   c CPU   g GPU   w worktree   p warm /btw   P warm c   ! issues",
         )
         size = max(1, h - 6)
         first = max(0, min(pos - size // 2, len(rows) - size))
@@ -349,6 +349,7 @@ async def ui(screen, c, root, rows, socket=None, issues=None):
                 )
                 detail(screen, "\n".join(delta) or "Answers are identical")
             if key == ord("i"):
+                await reconcile_preparations(t["id"], v["id"])
                 for child, cv, _ in rows:
                     if (
                         child.get("forkedFromId") == t["id"]
@@ -362,7 +363,7 @@ async def ui(screen, c, root, rows, socket=None, issues=None):
                     + "\n\n"
                     + recommend(t["id"], v["id"])
                     + "\n\n"
-                    + await cache_status(t["id"]),
+                    + await cache_status(t["id"], v["id"]),
                 )
             if key == ord("w"):
                 name = prompt(
@@ -378,14 +379,16 @@ async def ui(screen, c, root, rows, socket=None, issues=None):
                         + name
                         + "\nUncommitted changes stay in the original.",
                     )
-            if key == ord("p"):
+            if key in (ord("p"), ord("P")):
+                saved_branch = key == ord("P")
                 if v["id"] != t["turns"][-1]["id"] or v["status"] != "completed":
                     raise ValueError(
                         "Select the latest completed GPU turn to prepare the CPU"
                     )
                 if t.get("source") == "cli":
-                    row = await quote(t["id"], v["id"])
-                    label = f"/btw CPU · {cost(row)}. Prepare? [y/N] "
+                    row = await quote(t["id"], v["id"], saved_branch=saved_branch)
+                    target = "c" if saved_branch else "/btw"
+                    label = f"{target} CPU · {cost(row)}. Prepare? [y/N] "
                     args = [
                         "--max-cc",
                         str(row["hold_cc"]),
@@ -396,15 +399,20 @@ async def ui(screen, c, root, rows, socket=None, issues=None):
                         "--max-chars",
                         str(sum(len(str(x["items"])) for x in t["turns"])),
                     ]
+                    if saved_branch:
+                        args.append("--branch")
+                elif saved_branch:
+                    raise ValueError("Choose the latest saved GPU turn of a Qcodex terminal chat.")
                 elif t.get("source") == "vscode":
                     label = "Send one paid READY prompt without a CC cap? [y/N] "
                     args = ["--fork-ready"]
                 else:
                     raise ValueError("Choose a Qcodex terminal or read-only qtree chat")
                 if len(label) + 2 > w:
-                    raise ValueError(
-                        label.split("?")[0] + ". Widen the window to confirm."
-                    )
+                    detail(screen, label.rsplit(" [y/N]", 1)[0])
+                    label = "Authorize this CPU preparation? [y/N] "
+                    if len(label) + 2 > w:
+                        raise ValueError("Widen the window to confirm.")
                 if prompt(screen, label) == "y":
                     log = launch_preparation(t["id"], v["id"], args, socket)
                     detail(

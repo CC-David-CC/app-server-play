@@ -122,6 +122,7 @@ Run `./install.sh` to install the local `qtree` wrapper. It requires a configure
 | f | Fork at the selected turn and ask a question |
 | g, c | Start a separate GPU or CPU side question |
 | p | Review preparation for terminal /btw or the read-only app-server exercise |
+| Shift+P | Review preparation for saved CPU branches from this terminal GPU turn |
 | m, d | Mark one answer and compare another with it |
 | w | Create a separate task branch and directory from the repository’s current committed HEAD |
 | r, q | Refresh or exit |
@@ -150,11 +151,16 @@ Check its automatic save with `i` before asking the CPU. Selecting an older
 turn never silently reruns the GPU. A missing or changed parent stops a CPU
 request. No CPU request buys a replacement GPU save.
 
-The first `c` question on a terminal chat can take minutes. It processes
-additional read-only permissions and environment instructions. Later questions
-on the same GPU turn can reuse them in RAM. The `p` key on a terminal chat
-prepares `/btw --cpu` in the original terminal. Those instructions differ from
-the ones for the persistent `c` fork. Both kinds can coexist on the same CPU.
+The first `c` question on a terminal chat can take minutes. To do that work
+ahead of time, press **Shift+P** on the latest saved GPU turn. Review the
+maximum cost and wallet hold. Enter `y` to start the background job. Press
+`i` to see its status, charge and current CPU memory. Use `c` on that same
+GPU turn for each independent question.
+
+Lowercase **p** prepares `/btw --cpu` in the original terminal. The saved
+`c` branch has extra read-only permissions and environment instructions.
+Both sets can coexist in CPU RAM. A changed directory, date or permission
+profile may require new work. The receipt confirms how much was reused.
 If you supply an existing socket for a slow worker, start that Qcodex server
 with `--timeout 915` to allow for the first reply.
 
@@ -210,22 +216,34 @@ hundreds of new tokens even for a one-line question. A high reuse percentage
 alone does not predict a fast reply. The CPU returns text once decoding
 finishes. Use a GPU for new chats, tool use, images, thinking and long answers.
 
-### Prepare the first terminal question in advance
+### Prepare a terminal question or saved branch in advance
 
 In Qcodex 0.174.5 or later, run `/cache` after the GPU answers. Copy the
-thread ID into a second terminal. Both of these commands show a free quote.
+thread ID into a second terminal. These commands show a free quote.
 
 ```bash
 qcodex prepare-cpu THREAD_UUID
 qtree warm THREAD_UUID --once
+qtree warm THREAD_UUID --once --branch
 ```
 
-Review the RAM price, disk price and wallet hold. To proceed, run the
+The first two commands prepare for `/btw --cpu` when authorized. The third
+prepares for `c` in qtree. Review the RAM price, disk price and wallet hold.
+To proceed, run the
 command printed with the quote. It pins the selected turn and includes
 `--max-cc`. The hold must fit within the limit. Only the measured work is
 charged. In `qtree`, pressing `p` and confirming with `y` starts one preparation
 in the background. Press `i` for the last local preparation status. Then ask
 `/btw --cpu` in the original terminal so the tool settings match.
+
+For a saved branch, the quote covers up to 1,151 instruction tokens. The
+service measures the actual prefix on a separate read-only fork, stops
+before the question and generates zero model tokens. The client archives
+that control fork after verifying the receipt. Real answers remain visible.
+The preparation and each question have separate charges. A duplicate on
+the same prepared worker costs zero. If interrupted, the job can still cost
+CC for completed work. The watcher stops. Use `i` on the GPU parent to
+check settlement before deciding whether to try again.
 
 An optional watcher example for terminal chats follows. **This can spend CC.**
 
@@ -241,6 +259,8 @@ The default limits are 10,000 GPU tokens and 100,000 transcript characters.
 A watcher skips the same turn for an hour by default (`--ttl` in seconds).
 An explicit `p` confirmation can retry sooner, for example after a worker restart.
 Use `--socket PATH` to read turns from a local app server. The watcher only runs when you start it.
+Add `--branch` to use the same limits for saved branches. The two types of
+preparation track their cooldowns separately.
 
 A terminal preparation reuses the automatic GPU save on the same machine,
 evaluates 790 side instruction tokens and generates no output. The first real

@@ -14,7 +14,7 @@ async def inventory(thread):
     return row
 
 
-def describe(row):
+def describe(row, turn=None):
     lines = ["Managed disk copies for this thread"]
     for copy in row["copies"]:
         kind = {"automatic": "Temporary", "named": "Named tip"}[copy["kind"]]
@@ -32,6 +32,22 @@ def describe(row):
         lines.append("Unmanaged · " + ", ".join(row["unsupported"]))
     if row["busy"]:
         lines.append("A request is still settling.")
+    if cpu := row.get("cpu_ram"):
+        if turn and cpu["turn"] != turn:
+            lines.append("The current CPU inventory belongs to a different GPU turn.")
+        else:
+            missing = "unknown" if cpu["checked"] < cpu["total"] else "cold"
+            def state(name):
+                return f"{cpu[name]:,} tokens" if cpu[name] else missing
+            lines.append(
+                f"{cpu['worker']} RAM · parent {state('parent')} · /btw {state('btw')} · c branch {state('branch')}"
+            )
+            if missing == "unknown":
+                lines.append(f"Checked {cpu['checked']} of {cpu['total']} CPU workers. Others busy or unavailable.")
+            if cpu["branch"]:
+                lines.append("For a short saved answer, try c with matching workspace settings.")
+            elif missing == "cold":
+                lines.append("A first c answer can take minutes. Use P to review preparation for a terminal chat.")
     lines.append(f"Storage · {row['storage_cc_per_day']:,} CC/day")
     lines.append(
         "The receipt after a reply confirms actual reuse. A copy may cover a different turn."
@@ -39,9 +55,9 @@ def describe(row):
     return "\n".join(lines)
 
 
-async def status(thread):
+async def status(thread, turn=None):
     try:
-        return describe(await inventory(thread))
+        return describe(await inventory(thread), turn)
     except (RuntimeError, OSError, KeyError, ValueError, TypeError):
         return "Disk inventory unavailable. Use Qcodex 0.174.4 or later with a configured WebOS key."
 

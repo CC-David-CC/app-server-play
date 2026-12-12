@@ -89,7 +89,8 @@ def serve(session, port, credential):
             auth = self.headers.get_all("Authorization", [])
             if len(auth) != 1 or not hmac.compare_digest(auth[0].encode(), key):
                 return self.error(401)
-            if self.path not in ("/chat/completions", "/v1/chat/completions"):
+            inspect = self.path == "/internal/pcc-ram"
+            if not inspect and self.path not in ("/chat/completions", "/v1/chat/completions"):
                 return self.error(404)
             sizes = self.headers.get_all("Content-Length", [])
             if (
@@ -102,7 +103,7 @@ def serve(session, port, credential):
             ):
                 return self.error(400)
             size = int(sizes[0])
-            if not 1 <= size <= 16 << 20:
+            if not 1 <= size <= (512 if inspect else 16 << 20):
                 return self.error(413)
             data = self.rfile.read(size)
             if len(data) != size:
@@ -124,6 +125,11 @@ def serve(session, port, credential):
                     body = json.loads(data)
                     if not isinstance(body, dict):
                         raise ValueError("Invalid body")
+                    if inspect:
+                        if (body.keys() != {"scope", "version"}
+                                or not all(isinstance(s, str) for s in body.values())):
+                            return self.error(400)
+                        return self.reply(200, session.inventory(body["scope"], body["version"]))
                     result = session.invoke(body, cancelled)
                 except worker_meter.InsufficientCredit:
                     return self.error(402)

@@ -78,3 +78,25 @@ class WorkerTransport(unittest.TestCase):
         self.assertEqual(self.calls, 1)
         request.close()
         self.assertTrue(self.stopped.wait(2))
+
+    def test_private_inventory_never_calls_inference_or_reveals_scope(self):
+        self.slot = "cpu-2"
+        identity = {"scope":"a"*64, "version":"1234"}
+        self.inventory = lambda scope, version: dict(parent=1234, btw=0, branch=998)
+        def check(body=identity, key=self.key):
+            conn = HTTPConnection("127.0.0.1", self.port, timeout=3)
+            self.addCleanup(conn.close)
+            conn.request("POST", "/internal/pcc-ram", json.dumps(body), {
+                "Authorization": "Bearer " + key, "Content-Type":"application/json"})
+            return conn.getresponse()
+        self.assertEqual(check(key="other").status, 401)
+        self.assertEqual(check(dict(identity, messages=[])).status, 400)
+        with check() as reply:
+            self.assertEqual(reply.getheader("X-PCC-Slot"), self.slot)
+            self.assertEqual(json.load(reply), dict(parent=1234, btw=0, branch=998))
+        self.assertEqual(self.calls, 0)
+        request = self.post("wait")
+        self.assertTrue(self.entered.wait(2))
+        self.assertEqual(check().status, 429)
+        request.close()
+        self.assertTrue(self.stopped.wait(2))
