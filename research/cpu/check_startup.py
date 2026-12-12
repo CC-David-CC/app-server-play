@@ -33,7 +33,18 @@ def listener(port, slot):
         conn.close()
 
 
-def check(unit):
+def check_table(unit, table):
+    deps = properties(unit, "Requires", "After")
+    require(all(table in deps[key].split() for key in ("Requires", "After")),
+            f"{unit} must require and wait for {table}")
+    state = properties(table, "Type", "RemainAfterExit", "ActiveState", "SubState",
+                       "Result", "NeedDaemonReload")
+    require(state == {"Type": "oneshot", "RemainAfterExit": "yes", "ActiveState": "active",
+                      "SubState": "exited", "Result": "success", "NeedDaemonReload": "no"},
+            f"{table} has not completed successfully or needs a reload")
+
+
+def check(unit, table=None):
     state = properties(unit, "UnitFileState", "ActiveState", "SubState", "WantedBy",
                        "MainPID", "Restart", "RestartUSec", "StartLimitIntervalUSec",
                        "NeedDaemonReload", "NRestarts", "WorkingDirectory")
@@ -43,6 +54,8 @@ def check(unit):
             and state["NeedDaemonReload"] == "no", f"{unit} is down or needs a reload")
     require(state["Restart"] in ("on-failure", "always") and state["StartLimitIntervalUSec"] == "0",
             f"{unit} might stop retrying after startup failure")
+    if table:
+        check_table(unit, table)
     proc = Path("/proc") / str(int(state["MainPID"]))
     args = (proc / "cmdline").read_bytes().split(b"\0")
     require((proc / "cwd").resolve() == Path(state["WorkingDirectory"]).resolve()
@@ -65,6 +78,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--slots", type=int, required=True, help="expected number of CPU readers")
     parser.add_argument("--retired", nargs="+", default=[], help="units that must remain masked")
+    parser.add_argument("--table", help="required oneshot service that builds a shared RAM table")
     args = parser.parse_args()
     if args.slots < 1:
         parser.error("at least one reader is required")
@@ -74,9 +88,12 @@ def main():
         state = properties(unit, "LoadState", "UnitFileState", "ActiveState")
         require(state["LoadState"] == state["UnitFileState"] == "masked"
                 and state["ActiveState"] == "inactive", f"{unit} is active or can start")
-    ports, slots = zip(*(check(f"pcc-continuation-{i + 1}.service") for i in range(args.slots)))
+    ports, slots = zip(*(check(f"pcc-continuation-{i + 1}.service", args.table)
+                         for i in range(args.slots)))
     require(len(set(ports)) == len(set(slots)) == args.slots, "Repeated port or meter identity")
     print(f"Boot without login enabled, {len(args.retired)} retired units inactive and masked")
+    if args.table:
+        print(f"All {args.slots} readers require and wait for {args.table}, currently successful")
 
 
 if __name__ == "__main__":

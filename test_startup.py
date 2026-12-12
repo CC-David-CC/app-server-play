@@ -6,6 +6,21 @@ from research.cpu import check_startup as startup
 
 
 class StartupTest(unittest.TestCase):
+    @patch.object(startup, "properties")
+    def test_shared_table_has_to_run_before_each_reader(self, properties):
+        deps = {"Requires": "app.slice table.service", "After": "table.service basic.target"}
+        done = {"Type": "oneshot", "RemainAfterExit": "yes", "ActiveState": "active",
+                "SubState": "exited", "Result": "success", "NeedDaemonReload": "no"}
+        properties.side_effect = [deps, done]
+        startup.check_table("cpu.service", "table.service")
+        for missing in ("After", "Requires"):
+            properties.side_effect = [{**deps, missing: "other-table.service"}, done]
+            with self.subTest(missing=missing), self.assertRaises(RuntimeError):
+                startup.check_table("cpu.service", "table.service")
+        properties.side_effect = [deps, {**done, "Result": "timeout"}]
+        with self.assertRaises(RuntimeError):
+            startup.check_table("cpu.service", "table.service")
+
     @patch.object(startup.http.client, "HTTPConnection")
     def test_probe_rejects_open_or_wrong_worker(self, connect):
         conn = connect.return_value

@@ -110,6 +110,11 @@ retired unit is inactive and persistently masked. It cannot prove a physical
 boot or a successful inference. Test the latter by asking a CPU question
 about a newly saved GPU response and checking its disk token count.
 
+If the machine rebuilds its model table in RAM on boot, add
+`--table qwen4-table.service` using the name of its oneshot service.
+The check requires both `Requires=` and `After=` on each reader and a
+successful, still active table service. It leaves the current table alone.
+
 For older Strata engines using [the Python checkpoint pool](cpu/save_pool.py),
 the whole pool's capacity and the amount of free disk to preserve are
 separate settings. A compatible engine started with
