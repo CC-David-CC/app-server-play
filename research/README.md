@@ -166,3 +166,73 @@ follow-ups read 23 new tokens. Replaying from the original GPU parent read
 1,059 and 1,060 tokens. The returned tokens matched each corresponding
 replay. These are two examples on one CUDA profile. The live CPU readers
 still keep shared instructions in memory and do not export answer files.
+
+## Should one request use GPU prefill and remote CPU decoding?
+
+For these two workloads, keep the whole request on the GPU. A separate
+CPU question about an existing GPU checkpoint has different economics.
+It can skip the old input without buying a second GPU prefill.
+
+[paired.py](cpu/paired.py) compares two independent questions on a
+two-pass llm-60 GPU. In the control it answers A, then B. In the split
+run it processes A up to its last input token and saves that state. A
+background thread sends A to the llm-49 CPU while the GPU starts B.
+Both start from the same unrelated reset file, with zero GPU input
+reuse and the conversation cache off. The order of the runs alternates.
+The clock starts with A and stops when both answers are available.
+
+These are medians in seconds for three pairs per row. A has 8,192 input
+tokens. B asks for a four-digit reference in a different ledger. Output
+counts include the stop token. **GPU** runs both requests serially.
+**Split** includes saving, transfer, verification, restore and CPU decoding.
+
+| B input | A output | A GPU | A split | B GPU | B split | Both GPU | Both split |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 32,768 | 5 | 1.05 | 5.40 | 4.45 | 4.68 | 4.45 | 5.40 |
+| 32,768 | 40 | 1.12 | 11.64 | 4.54 | 4.69 | 4.54 | 11.64 |
+| 131,072 | 5 | 1.05 | 5.47 | 13.38 | 13.53 | 13.38 | 13.53 |
+| 131,072 | 40 | 1.16 | 11.41 | 13.48 | 13.58 | 13.48 | 13.58 |
+
+Every split answer matched the GPU token sequence, including stop.
+Both answers also matched the expected digits in each trial. The CPU
+verified 8,191 saved tokens and processed one last input token. The GPU
+started B later in all 12 split trials. Saving A alone took 0.248 s at
+the median. Receiving and verifying the full 314.31 MiB took 2.805 s.
+Restoring and checking the prompt took another 0.354 s. The CPU began
+decoding before B finished in every trial. With 128K input for B the
+CPU always finished first, yet the two GPU answers still won five of
+six pairs. The one split win was 0.054 s. There was no consistent
+throughput improvement. No live routing or billing changed.
+
+The measurement used preconnected authenticated TLS between the two
+machines and private RAM files on both. It excludes model startup,
+connection setup, WebOS and settlement. One preliminary 32K series
+hit the engine's free RAM reserve before its final save. We kept the
+reserve and reran the whole series. The results above cover both
+complete series. These tests cover short greedy retrieval and copying.
+They do not measure a shared-parent delta, concurrent GPU batching or
+the quality of unconstrained answers.
+
+### Reproduce with a trusted CPU command
+
+Use the build and model environment described above on both machines.
+The GPU needs the live two-pass CUDA worker used by `split.isolated`,
+space for a second isolated worker and matching tokenizer files. The
+CPU command must set its own model environment and run
+`python3 -u research/cpu/paired.py` in the project with binary stdin and
+stdout. Use private scratch directories through `TMPDIR`. Launch from the
+GPU host with a trusted command, for example a preconfigured SSH alias
+and wrapper that sets the CPU environment.
+
+```bash
+python3 research/cpu/paired.py --second-size 32768 ssh -T cpu-lab run-paired-reader
+python3 research/cpu/paired.py --second-size 131072 ssh -T cpu-lab run-paired-reader
+```
+
+SSH can change the transport timings. Alternatively call `compare(reader,
+writer)` on the GPU and `serve(reader, writer)` on the CPU using a
+private authenticated binary channel. Never connect the native reader
+to an untrusted writer. The SHA-256 checks detect byte and prompt
+mismatches. Authentication comes from the transport. Save only the
+`PAIR` lines for analysis. Each records the two completion times, their
+maximum and the time B started, relative to the start of A.
