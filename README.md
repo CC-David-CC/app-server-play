@@ -4,6 +4,10 @@ Learn how to start Codex or Qcodex from Python, fork a conversation, and
 compare the answers from different workers. The `qtree` client adds a local
 conversation browser and explicit transfers between machines.
 
+See [GPU-prepared side branches](research/GPU-SIDE.md) for the four-writer
+experiment and [qtree teams](https://github.com/CC-David-CC/qtree/blob/main/TEAMS.md)
+for the deployed controller.
+
 Use Linux, Python 3.11 or later and Git for worktrees. The offline tests and
 handoff preview need no model or API key.
 

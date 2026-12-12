@@ -1,0 +1,295 @@
+{
+  "profile": "Qwen4 two-pass CUDA, synthetic text, independent CPU continuations",
+  "live_locality": [
+    {
+      "seed": {
+        "target": "qwen4-llm-49-gpu",
+        "seconds": 2.96,
+        "cc": 2870,
+        "resident": 0,
+        "local_disk": 0,
+        "host_ram": 0,
+        "evaluated": 2287,
+        "answer": "READY",
+        "size": null
+      },
+      "local-0": {
+        "target": "qwen4-llm-49-cpu",
+        "seconds": 37.69,
+        "cc": 235,
+        "resident": 0,
+        "local_disk": 2288,
+        "host_ram": 0,
+        "evaluated": 208,
+        "answer": "PEAR",
+        "size": null
+      },
+      "local-1": {
+        "target": "qwen4-llm-49-cpu",
+        "seconds": 8.63,
+        "cc": 94,
+        "resident": 0,
+        "local_disk": 0,
+        "host_ram": 2483,
+        "evaluated": 13,
+        "answer": "LIME",
+        "size": null
+      },
+      "copy-qwen4-llm-60-cpu": {
+        "target": "qwen4-llm-60-cpu",
+        "seconds": 3.65,
+        "cc": 215,
+        "resident": null,
+        "local_disk": null,
+        "host_ram": null,
+        "evaluated": null,
+        "answer": null,
+        "size": 225434896
+      },
+      "remote-0": {
+        "target": "qwen4-llm-60-cpu",
+        "seconds": 42.97,
+        "cc": 169,
+        "resident": 0,
+        "local_disk": 2288,
+        "host_ram": 0,
+        "evaluated": 208,
+        "answer": "PEAR",
+        "size": null
+      },
+      "remote-1": {
+        "target": "qwen4-llm-60-cpu",
+        "seconds": 4.82,
+        "cc": 69,
+        "resident": 0,
+        "local_disk": 0,
+        "host_ram": 2483,
+        "evaluated": 13,
+        "answer": "LIME",
+        "size": null
+      }
+    },
+    {
+      "seed": {
+        "target": "qwen4-llm-60-gpu",
+        "seconds": 2.89,
+        "cc": 4590,
+        "resident": 0,
+        "local_disk": 0,
+        "host_ram": 0,
+        "evaluated": 2287,
+        "answer": "READY",
+        "size": null
+      },
+      "local-0": {
+        "target": "qwen4-llm-60-cpu",
+        "seconds": 41.12,
+        "cc": 169,
+        "resident": 0,
+        "local_disk": 2288,
+        "host_ram": 0,
+        "evaluated": 208,
+        "answer": "PEAR",
+        "size": null
+      },
+      "local-1": {
+        "target": "qwen4-llm-60-cpu",
+        "seconds": 9.67,
+        "cc": 69,
+        "resident": 0,
+        "local_disk": 0,
+        "host_ram": 2483,
+        "evaluated": 13,
+        "answer": "LIME",
+        "size": null
+      },
+      "copy-qwen4-llm-49-cpu": {
+        "target": "qwen4-llm-49-cpu",
+        "seconds": 3.67,
+        "cc": 215,
+        "resident": null,
+        "local_disk": null,
+        "host_ram": null,
+        "evaluated": null,
+        "answer": null,
+        "size": 225434896
+      },
+      "remote-0": {
+        "target": "qwen4-llm-49-cpu",
+        "seconds": 37.35,
+        "cc": 235,
+        "resident": 0,
+        "local_disk": 2288,
+        "host_ram": 0,
+        "evaluated": 208,
+        "answer": "PEAR",
+        "size": null
+      },
+      "remote-1": {
+        "target": "qwen4-llm-49-cpu",
+        "seconds": 4.66,
+        "cc": 94,
+        "resident": 0,
+        "local_disk": 0,
+        "host_ram": 2483,
+        "evaluated": 13,
+        "answer": "LIME",
+        "size": null
+      }
+    }
+  ],
+  "lab": [
+    {
+      "gpu": "llm-60",
+      "cpu": "llm-60",
+      "parent": 2276,
+      "mode": "shared",
+      "writers": 2,
+      "results": [
+        {
+          "answer": "PEAR",
+          "restored": 2943,
+          "new": 21,
+          "same_tokens": true,
+          "seconds": 5.201
+        },
+        {
+          "answer": "LIME",
+          "restored": 2943,
+          "new": 16,
+          "same_tokens": true,
+          "seconds": 4.56
+        }
+      ]
+    },
+    {
+      "gpu": "llm-60",
+      "cpu": "llm-60",
+      "parent": 2276,
+      "mode": "individual",
+      "writers": 2,
+      "results": [
+        {
+          "answer": "PEAR",
+          "restored": 2963,
+          "new": 1,
+          "same_tokens": true,
+          "seconds": 0.516
+        },
+        {
+          "answer": "LIME",
+          "restored": 2958,
+          "new": 1,
+          "same_tokens": true,
+          "seconds": 0.721
+        }
+      ]
+    },
+    {
+      "gpu": "llm-60",
+      "cpu": "llm-60",
+      "parent": 131072,
+      "mode": "shared",
+      "writers": 2,
+      "results": [
+        {
+          "answer": "PEAR",
+          "restored": 131739,
+          "new": 21,
+          "same_tokens": true,
+          "seconds": 13.903
+        },
+        {
+          "answer": "LIME",
+          "restored": 131739,
+          "new": 16,
+          "same_tokens": true,
+          "seconds": 11.605
+        }
+      ]
+    },
+    {
+      "gpu": "llm-60",
+      "cpu": "r730",
+      "parent": 2276,
+      "mode": "shared",
+      "writers": 2,
+      "results": [
+        {
+          "answer": "PEAR",
+          "restored": 2943,
+          "new": 21,
+          "same_tokens": true,
+          "seconds": 9.343
+        },
+        {
+          "answer": "LIME",
+          "restored": 2943,
+          "new": 16,
+          "same_tokens": true,
+          "seconds": 9.243
+        }
+      ]
+    },
+    {
+      "gpu": "llm-60",
+      "cpu": "r730",
+      "parent": 2276,
+      "mode": "individual",
+      "writers": 2,
+      "results": [
+        {
+          "answer": "PEAR",
+          "restored": 2963,
+          "new": 1,
+          "same_tokens": true,
+          "seconds": 1.082
+        },
+        {
+          "answer": "LIME",
+          "restored": 2958,
+          "new": 1,
+          "same_tokens": true,
+          "seconds": 1.772
+        }
+      ]
+    },
+    {
+      "gpu": "llm-60",
+      "cpu": "r730",
+      "parent": 131072,
+      "mode": "shared",
+      "writers": 4,
+      "results": [
+        {
+          "answer": "PEAR",
+          "restored": 131739,
+          "new": 21,
+          "same_tokens": true,
+          "seconds": 11.168
+        },
+        {
+          "answer": "LIME",
+          "restored": 131739,
+          "new": 16,
+          "same_tokens": true,
+          "seconds": 11.261
+        },
+        {
+          "answer": "MANGO",
+          "restored": 131739,
+          "new": 15,
+          "same_tokens": true,
+          "seconds": 9.559
+        },
+        {
+          "answer": "RAIN",
+          "restored": 131739,
+          "new": 20,
+          "same_tokens": true,
+          "seconds": 12.749
+        }
+      ]
+    }
+  ]
+}
