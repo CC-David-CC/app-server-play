@@ -1,3 +1,4 @@
+from contextlib import closing
 import fcntl
 import hashlib
 import json
@@ -200,6 +201,36 @@ class ManagedTest(unittest.TestCase):
             self.cache.restore(self.key, "named", [3, 4], 12, 5, plan)
         with self.assertRaises(LookupError):
             self.cache.restore(self.key, "automatic", [3]*1153, 128, 5, plan)
+
+    def test_reconstructed_prefix_skips_shared_steps_and_rejects_changed_permissions(self):
+        parent = [41, 248046, 23, 24]
+        shared = [248046, 92, 12]
+        self.loader.side_effect = None
+        self.loader.return_value = parent + shared
+        self.cache.decoder = Sibling
+        info = self.slot.stat()
+        version = f"{info.st_dev}-{info.st_ino}-{info.st_ctime_ns}-{info.st_size}"
+        with closing(sqlite3.connect(self.root / "index.sqlite")) as db, db:
+            db.execute("UPDATE copy SET tokens=7")
+        proof = dict(move="job", prefix=hashlib.sha256(self.slot.read_bytes()).hexdigest(), shared=3)
+        plan = ReadOnlyBranch(4, version, parent[1:], proof)
+        with self.assertRaises(LookupError):
+            bad = ReadOnlyBranch(4, version, parent[1:], dict(proof, prefix="0"*64))
+            self.cache.restore(self.key, "automatic", shared+[101], 10, 7, bad)
+        for question in ([101], [102, 103]):
+            meter = Mock(max_output=10)
+            answer, finish = run(self.cache, meter, self.key, "automatic", shared+question,
+                                 lambda _: False, boundary=7, branch=plan)
+            self.assertEqual((answer, finish), ([111], "stop"))
+            self.assertEqual(meter.resume.call_args.args[1], 7)
+            self.assertEqual(meter.progress.call_count, len(question))
+            self.assertEqual(meter.side_proof["question"], len(question))
+        for broken, boundary in (([248046, 91, 12, 101], 7), (shared+[101], 6)):
+            meter = Mock(max_output=10)
+            with self.assertRaises(LookupError):
+                run(self.cache, meter, self.key, "automatic", broken,
+                    lambda _: False, boundary=boundary, branch=plan)
+            meter.begin_native.assert_not_called()
 
     def test_render_readonly_keeps_permission_and_environment_items(self):
         msgs = [

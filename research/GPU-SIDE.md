@@ -161,11 +161,99 @@ The shared prefix covered 144 tokens of two inputs. Their tails were 20 and
 matched their own GPU control including stop. Altered permissions changed
 the prefix and failed the identity comparison.
 
-## Deployment boundary
+## Live Qcodex acceptance tests, 2026-12-12
 
-The live service uses verified parent transfers and CPU-side warming.
-The signed preparation store, synthetic terminal renderer and long-context
-runs above are isolated tests. A live GPU preparation path still needs
-metered GPU dispatch, signed delivery and deduplication across restarts,
-and end-to-end checks against the exact Qcodex runtime request before
-offering that choice in a paid preview.
+A separate opt-in route now runs on llm-60 GPU and r730 CPU under
+[WebOS](https://github.com/CC-David-CC/WebOS/blob/webos/chat-cache/scripts/webos_inference/fleet.md).
+The 128K and 320K measurements above are still lab results. The live
+requests below used small synthetic projects, ordinary Qcodex forks,
+the actual billing ledger and production workers.
+
+### Same parent, same two questions
+
+A project home on naked-builder had a completed text turn on llm-60.
+r730 already held a verified 225,780,504-byte copy. From a Surface,
+a user can select the registered project and type the following,
+substituting an actual completed team run for RUN_ID.
+
+```text
+/project field-guide
+/fanout --gpu-prepare --checks 2 --on r730 --from RUN_ID Quote the current approved batch and quantity. Exclude superseded records. Give two short lines only.
+```
+
+Review the preview and approve once. The parent copy showed 0 CC.
+The test closed the terminal while the request was queued. Reopen
+`/result RUN_ID` using the new ID on any linked Surface. For the control,
+use the original parent ID and omit `--gpu-prepare`. Both runs returned
+the same two quotations from the approved records and excluded the retired
+record. The actual questions, answers, token limits and rates matched.
+
+| Measured step | Existing path | GPU preparation |
+|---|---:|---:|
+| Original parent tokens | 2,305 | 2,305 |
+| Shared instructions evaluated on GPU | 0 | 195 |
+| First CPU, restored + evaluated | 2,305 + 233 | 2,500 + 38 |
+| Second CPU, restored + evaluated | 2,500 + 40 | 2,500 + 40 |
+| Accepted output per CPU | 19 | 19 |
+| GPU preparation | 0 CC | 529 CC |
+| Changed data | 0 CC | 180 CC |
+| CPU charges | 299 + 137 CC | 237 + 237 CC |
+| Preparation, delivery and CPU checks | 436 CC | 1,183 CC |
+| Time for these steps | 174.13 s | 56.34 s |
+| Entire workflow including lead and citations | 16,252 CC | 15,807 CC |
+
+The original reader computed the instructions and then handled both
+questions in sequence, reusing its RAM for the second. Two distinct
+r730 processes used the GPU prefix in parallel. The GPU read the original
+from disk, emitted no answer tokens, and sent 188,552,659 bytes of changed
+ranges through the gateway. The receiver verified the parent, rebuilt
+229,174,588 bytes, checked the full SHA-256 and loaded the native format.
+The question counts include each turn's template ending.
+
+Timings sum preparation (2.11 s), delivery (11.18 s) and the interval
+between the first reader submission and last reader completion (43.05 s).
+The comparison excludes queueing, planning, review and source selection.
+The preparation path cost 747 CC extra for these steps. The lead consumed
+different amounts of work across the two runs, which reversed the totals.
+This single comparison does not predict a fixed speedup or a cost saving.
+A further cold-load verification run used two different role prompts,
+evaluated 32 and 31 new tokens, and returned the same two source lines.
+
+### Interruption and code delivery
+
+The number-lab project started from a fixed Git revision. A controlled
+restart of the qtree coordinator occurred after both CPU orders had
+active executions. The recovered job retained the original child and
+turn IDs. Each CPU reused 2,545 tokens and evaluated its own 43 or 45
+tokens. Three enrolled writers returned one isolated task commit each
+through box-git. The integration commit passed four tests again in a
+fresh export and additional checks for input sizes 0 through 20.
+Both main branches remained at the approved base. The workflow cost
+31,042 CC, including three writer proposals.
+
+For both workloads, replaying the same approval and delivery returned
+the same IDs and charges. An independent audit checked each worker HMAC
+and receipt digest against the settled order, worker, counters, turn
+and ledger posting. The terminal report had six signed executions and
+one delivery. The code run had nine signed executions and two deliveries.
+All holds cleared. The result summaries matched across surface16-1,
+surface16-2, surface13-8 and naked-builder. No secrets, conversation IDs
+or live receipt bodies are included here.
+
+The first live attempt rejected a temporary SAVE path. That step charged
+zero CC and dispatched no CPU questions. The corrected exporter uses a
+managed content key. A later reader hit its 128-token output limit in
+a separate test. The result view flags this condition and the project
+home checks selected lines against Git. A successful transfer cannot
+establish that the model's answer is correct.
+
+### Repeating the checks
+
+Use the [qtree workflow](https://github.com/CC-David-CC/qtree/blob/main/TEAMS.md#prepare-shared-instructions-on-the-gpu)
+with a project and approved test data you control. Preserve the run ID.
+Compare `qtree result --json RUN_ID` on linked clients. Check each reader's
+receipt digest, shared prefix digest, parent length and evaluated count.
+An operator with access to the private meter can also validate each
+signature and the corresponding posting under the original order ID.
+Keep private ledger exports off public Git hosts. Reopening results is
+free. New approvals can create new charges.

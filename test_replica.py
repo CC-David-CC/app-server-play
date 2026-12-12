@@ -46,6 +46,33 @@ class TestTransfer(unittest.TestCase):
     def receive(self):
         return self.service.receive(self.p, io.BytesIO(self.data))["version"]
 
+    def test_delta_requires_exact_local_parent_and_publishes_only_verified_child(self):
+        from research import ranges
+
+        stamp = self.receive()
+        full, part = self.pool / "child", self.pool / "part"
+        full.write_bytes(self.data + b"new instructions")
+        with patch.object(ranges, "plan", return_value=[[0, 0, len(self.data)]]):
+            ranges.save(self.path, full, part)
+        raw = part.read_bytes()
+        meta = dict(base_scope=self.scope, base_version=stamp, base=137, base_sha=self.p["sha"],
+                    full=full.stat().st_size, prefix=hashlib.sha256(full.read_bytes()).hexdigest())
+        order = dict(self.p, scope=secrets.token_hex(32), job=str(uuid.uuid4()), tokens=140,
+                     delta=meta, bytes=len(raw), sha=hashlib.sha256(raw).hexdigest())
+        for name, value in (("base_version","stale"),("base_sha","0"*64),("prefix","0"*64),
+                             ("full",meta["full"]+1),("base",136)):
+            with self.assertRaises(ValueError):
+                self.service.receive(dict(order,delta=dict(meta,**{name:value})),io.BytesIO(raw))
+            self.assertFalse((self.pool/(order["scope"]+".slot")).exists())
+        self.service.verify = lambda name,profile,n: self.assertEqual(
+            (Path(name).read_bytes(),profile,n),(full.read_bytes(),"cuda",140))
+        receipt = self.service.receive(order, io.BytesIO(raw))
+        self.assertTrue(receipt["accepted"])
+        self.assertEqual(self.service.state("resolve",order,None), receipt)
+        self.assertEqual(self.service.local(order["scope"])[0].read_bytes(), full.read_bytes())
+        self.assertEqual(self.path.read_bytes(), self.data)
+        self.assertFalse(list(self.pool.glob(".pcc-incoming-*")))
+
     def test_pin_survives_replacement_shared_release_and_expiry(self):
         stamp = self.receive()
         pin = dict(self.p, version=stamp, expires=int(time.time())+90)

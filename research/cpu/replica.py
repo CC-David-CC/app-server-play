@@ -55,7 +55,7 @@ class Replicas:
         self.cache.imports = self
 
     @contextmanager
-    def lock(self, pool=False):
+    def lock(self, pool=False, *, wait=False):
         if pool:
             fd = os.open(self.pool, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
         else:
@@ -63,7 +63,7 @@ class Replicas:
                          os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         try:
             private(os.fstat(fd), directory=pool)
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
             yield fd
         finally:
             os.close(fd)
@@ -147,6 +147,39 @@ class Replicas:
             check(row[0] == self.encode(p))
         return row
 
+    def reconstruct(self, p, name):
+        """Check the local base, the received ranges and the complete native file."""
+        from pathlib import Path
+        if __package__:
+            from .. import ranges
+        else:
+            from checkpoint_sharing import ranges
+
+        d = p["delta"]
+        check(HEX.fullmatch(d["base_scope"]) and HEX.fullmatch(d["prefix"]))
+        base, n, profile = self.local(d["base_scope"])
+        stamp = version(base.lstat())
+        check(stamp == d["base_version"] and n == d["base"] and profile == p["profile"])
+        check(n < p["tokens"] <= n + 1151)
+        with base.open("rb") as f:
+            check(hashlib.file_digest(f, "sha256").hexdigest() == d["base_sha"])
+        part = Path(name)
+        output = part.with_suffix(".rebuilt")
+        try:
+            with part.open("rb") as f:
+                header = f.read(ranges.HEADER.size)
+                check(len(header) == ranges.HEADER.size)
+                _, size, _, sha = ranges.HEADER.unpack(header)
+                check(size == d["full"] and sha.hex() == d["prefix"])
+            ranges.restore(base, part, output)
+            check(version(base.lstat()) == stamp and output.stat().st_size == size)
+            output.chmod(0o600)
+            with output.open("rb") as f:
+                os.fsync(f.fileno())
+            os.replace(output, part)
+        finally:
+            output.unlink(missing_ok=True)
+
     def receive(self, p, stream):
         scope, size = p["scope"], p["bytes"]
         dest = self.pool / (scope + ".slot")
@@ -157,7 +190,12 @@ class Replicas:
             for old in self.pool.glob(".pcc-incoming-*"):
                 private(old.lstat())
                 old.unlink()
-            self.capacity(size)
+            if "delta" in p:
+                full = p["delta"]["full"]
+                check(size < full <= MAX)
+                self.capacity(size + full)
+            else:
+                self.capacity(size)
             fd, name = tempfile.mkstemp(dir=self.pool, prefix=".pcc-incoming-")
             try:
                 with os.fdopen(fd, "w+b") as f:
@@ -171,6 +209,9 @@ class Replicas:
                     os.fsync(f.fileno())
                     f.seek(0)
                     check(hmac.compare_digest(hashlib.file_digest(f, "sha256").hexdigest(), p["sha"]))
+                if "delta" in p:
+                    self.reconstruct(p, name)
+                    size = p["delta"]["full"]
                 self.verify(name, p["profile"], p["tokens"])
                 with self.lock(pool=True) as directory:
                     self.capacity(size, staged=True)
@@ -191,7 +232,7 @@ class Replicas:
     def state(self, operation, p, expected):
         """A recovery probe fences late arrivals if no receipt was committed."""
         path = self.pool / (p["scope"] + ".slot")
-        with self.lock(), self.database() as db:
+        with self.lock(wait=operation == "status"), self.database() as db:
             row = self.record(db, p)
             if operation == "resolve":
                 if row is None:
@@ -240,7 +281,7 @@ class Replicas:
         check(str(uuid.UUID(job)) == job and HEX.fullmatch(scope))
         name = ".pcc-pin-" + hashlib.sha256((scope + "/" + original).encode()).hexdigest() + ".slot"
         path = self.pool / name
-        with self.lock(), self.lock(pool=True) as fd, self.database() as db:
+        with self.lock(wait=True), self.lock(pool=True, wait=True) as fd, self.database() as db:
             if release:
                 db.execute("DELETE FROM pin WHERE job=? AND name=?", (job,name))
                 self.sweep(db)
@@ -326,7 +367,7 @@ class Replicas:
                     return self.export(p, handler)
                 result = self.source(p)
             elif op == "capacity":
-                result = self.capacity(p["bytes"])
+                result = self.capacity(p["bytes"] + p.get("delta", {}).get("full", 0))
             else:
                 check(HEX.fullmatch(p["sha"]) and str(uuid.UUID(p["job"])) == p["job"])
                 if op == "receive":

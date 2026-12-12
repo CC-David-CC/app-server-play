@@ -3,6 +3,7 @@
 from contextlib import closing
 from dataclasses import dataclass
 import fcntl
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -21,6 +22,7 @@ class ReadOnlyBranch:
     tokens: int
     version: str
     history: list[int]
+    prepared: dict | None = None
 
     def matches(self, saved):
         header_end = self.tokens - len(self.history)
@@ -165,14 +167,23 @@ class ManagedParent:
             version = f"{info.st_dev}-{info.st_ino}-{info.st_ctime_ns}-{info.st_size}"
             if pinned:
                 version = wanted
+            prepared = bool(branch and branch.prepared)
+            if prepared and (expected or n != boundary or n != offset + branch.prepared["shared"]):
+                raise LookupError("Unexpected GPU prefix length")
             if (expected is not None and expected != (n, version)
-                    or branch and (branch.tokens, branch.version) != (n, version)):
+                    or branch and ((not prepared and branch.tokens != n) or branch.version != version)):
                 raise LookupError("The GPU checkpoint changed before preparation")
             if self.max_idle and time.time() - info.st_mtime >= self.max_idle:
                 raise LookupError("Expired checkpoint")
             stamp = (scope, kind, path.name, info.st_dev, info.st_ino, info.st_size,
                      info.st_mtime_ns, info.st_ctime_ns)
             hot = self.retained is not None and stamp == self.retained[0]
+            if prepared and not hot:
+                # The signed receipt should attest the bytes this reader loaded,
+                # including when a job falls back to its immutable pin.
+                with path.open("rb") as f:
+                    if hashlib.file_digest(f, "sha256").hexdigest() != branch.prepared["prefix"]:
+                        raise LookupError("Prepared file differs from GPU proof")
             if hot:
                 parent = self.retained[1]
             elif pinned:
@@ -201,7 +212,7 @@ class ManagedParent:
                         and candidate.ids[offset:] == ids[:candidate.n - offset])
             state = candidate.fork() if use_side else self.decoder(parent)
             if (state.n != (candidate.n if use_side else n)
-                    or (branch and not branch.matches(state.ids[:n]))
+                    or (branch and not branch.matches(state.ids[:offset]))
                     or (expected is None and state.ids[offset:] != ids[:state.n - offset])
                     or path.lstat().st_ctime_ns != info.st_ctime_ns):
                 raise LookupError("Mismatched conversation prefix")

@@ -98,7 +98,7 @@ def terminal_branch(request, plan, render):
             or not 1 <= len(ids) - cut <= BRANCH_CAPACITY - request["max_tokens"]
             or n + len(ids) - cut + request["max_tokens"] > 321024):
         raise LookupError("Invalid terminal fork boundaries")
-    return ids[cut:], n + boundary - cut, ReadOnlyBranch(n, plan["version"], ids[header:cut])
+    return ids[cut:], n + boundary - cut, ReadOnlyBranch(n, plan["version"], ids[header:cut], plan.get("prepared"))
 
 
 def instruction_tokens(profile, render):
@@ -185,6 +185,14 @@ def run(cache, meter, scope, kind, ids, cancelled, boundary=None, branch=None):
         if cancelled(0):
             finish = "cancelled"
             return output, finish
+        if branch and branch.prepared:
+            if state.n != boundary or not offset < boundary < total:
+                raise LookupError("Expected an exact GPU instruction prefix")
+            meter.side_proof = dict(
+                mode="question", base=offset, shared=boundary-offset,
+                question=total-boundary, prefix=branch.prepared["prefix"],
+                move=branch.prepared["move"],
+            )
         meter.resume(source, state.n)
         meter.begin_native(job)
         for pos in range(state.n, total):
