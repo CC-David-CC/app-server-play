@@ -3,16 +3,18 @@
 import argparse
 import asyncio
 import curses
-from collections import defaultdict
 import difflib
-from pathlib import Path
 import re
 import subprocess
 import sys
 import textwrap
+from collections import defaultdict
+from pathlib import Path
+
 from cache_status import status as cache_status
-from fleet import branch, read_thread, session, run, helper
-from journal import index, usage, summary, recommend
+from fleet import branch, helper, read_thread, run, session
+from journal import index, recommend, summary, usage
+from warm import cost, quote
 
 
 def messages(turn):
@@ -63,7 +65,7 @@ def flatten(threads):
 
 
 async def load(c, root=None):
-    params = dict(limit=80, modelProviders=["ncodex_webos"], sortKey="updated_at")
+    params = {"limit": 80, "modelProviders": ["ncodex_webos"], "sortKey": "updated_at"}
     data = {}
     while True:
         page = await c.request("thread/list", params)
@@ -145,7 +147,7 @@ def line(screen, y, s, style=0):
 
 
 def prompt(screen, label):
-    h, w = screen.getmaxyx()
+    h, _ = screen.getmaxyx()
     screen.move(h - 1, 0)
     screen.clrtoeol()
     line(screen, h - 1, label)
@@ -188,7 +190,34 @@ def detail(screen, s):
         )
 
 
-async def ui(screen, c, root, rows):
+def launch_preparation(parent, turn, args, socket):
+    """Detach so the authorized job can finish even after the user closes qtree."""
+    log = Path.home() / ".local/state/number-lab"
+    log.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = log / "warm.log"
+    cmd = [
+        sys.executable,
+        str(Path(__file__).with_name("warm.py")),
+        parent,
+        "--once",
+        "--turn",
+        turn,
+        *args,
+    ]
+    if socket:
+        cmd.extend(["--socket", socket])
+    with path.open("a") as out:
+        subprocess.Popen(
+            cmd,
+            stdout=out,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    return path
+
+
+async def ui(screen, c, root, rows, socket=None):
     pos = 0
     marked = None
     while True:
@@ -260,11 +289,12 @@ async def ui(screen, c, root, rows):
                 detail(screen, "\n".join(delta) or "Answers are identical")
             if key == ord("i"):
                 for child, cv, _ in rows:
-                    if child.get("forkedFromId") == t["id"] and any(
-                        x["id"] == v["id"] for x in child["turns"]
+                    if (
+                        child.get("forkedFromId") == t["id"]
+                        and any(x["id"] == v["id"] for x in child["turns"])
+                        and cv["status"] == "completed"
                     ):
-                        if cv["status"] == "completed":
-                            await usage(child["id"], cv["id"])
+                        await usage(child["id"], cv["id"])
                 detail(
                     screen,
                     summary(await usage(t["id"], v["id"]))
@@ -288,36 +318,48 @@ async def ui(screen, c, root, rows):
                         + "\nUncommitted changes stay in the original.",
                     )
             if key == ord("p"):
-                if v["id"] != t["turns"][-1]["id"]:
+                if v["id"] != t["turns"][-1]["id"] or v["status"] != "completed":
                     raise ValueError(
                         "Select the latest completed GPU turn to prepare the CPU"
                     )
-                if (
-                    prompt(screen, "Spend CC on one background CPU preparation? [y/N] ")
-                    == "y"
-                ):
-                    log = Path.home() / ".local/state/number-lab"
-                    log.mkdir(mode=0o700, parents=True, exist_ok=True)
-                    with (log / "warm.log").open("a") as out:
-                        subprocess.Popen(
-                            [
-                                sys.executable,
-                                str(Path(__file__).with_name("warm.py")),
-                                t["id"],
-                                "--once",
-                            ],
-                            stdout=out,
-                            stderr=subprocess.STDOUT,
-                            stdin=subprocess.DEVNULL,
-                            start_new_session=True,
-                        )
+                if t.get("source") == "cli":
+                    row = await quote(t["id"], v["id"])
+                    label = f"{cost(row)}. Prepare? [y/N] "
+                    args = [
+                        "--max-cc",
+                        str(row["hold_cc"]),
+                        "--ttl",
+                        "1",
+                        "--max-input",
+                        "321024",
+                        "--max-chars",
+                        str(sum(len(str(x["items"])) for x in t["turns"])),
+                    ]
+                elif t.get("source") == "vscode":
+                    label = "Send one paid READY prompt without a CC cap? [y/N] "
+                    args = ["--fork-ready"]
+                else:
+                    raise ValueError("Choose a Qcodex terminal or read-only qtree chat")
+                if len(label) + 2 > w:
+                    raise ValueError(
+                        label.split("?")[0] + ". Widen the window to confirm."
+                    )
+                if prompt(screen, label) == "y":
+                    log = launch_preparation(t["id"], v["id"], args, socket)
                     detail(
                         screen,
                         "Preparation requested. Press i to check status. Log at "
-                        + str(log / "warm.log"),
+                        + str(log),
                     )
             if key in map(ord, "fcg"):
                 choice = {ord("f"): "fork", ord("c"): "cpu", ord("g"): "gpu"}[key]
+                if choice == "cpu" and t.get("source") == "cli":
+                    detail(
+                        screen,
+                        "Use /btw --cpu in the original Qcodex terminal "
+                        "to keep its tool settings and reuse its checkpoint.",
+                    )
+                    continue
                 query = prompt(screen, choice + " · paid prompt (empty cancels) > ")
                 if query:
                     line(screen, h - 1, "Working …".ljust(w - 1))
@@ -351,7 +393,7 @@ async def main(args):
             curses.noecho()
             curses.cbreak()
             screen.keypad(True)
-            await ui(screen, c, args.root, rows)
+            await ui(screen, c, args.root, rows, args.socket)
         finally:
             screen.keypad(False)
             curses.nocbreak()

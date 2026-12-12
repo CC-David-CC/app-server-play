@@ -32,7 +32,90 @@ def verify(request, tier, maximum):
     return match[1], match[2]
 
 
-def run(cache, meter, scope, kind, ids, cancelled):
+def side_boundary(request, ids, render):
+    """Find where the first side question begins, without dropping any instructions."""
+    messages = request["messages"]
+    start = next((i + 2 for i, (before, after) in enumerate(zip(messages, messages[1:])) if
+        before.get("role") in ("system", "developer")
+        and (before.get("content") or "").startswith("<side_conversation>")
+        and after.get("role") == "user"
+        and (after.get("content") or "").startswith("Side conversation boundary.\n")
+    ), None)
+    if start is None:
+        return None
+    question = next((i for i in range(start, len(messages))
+                     if messages[i].get("role") == "user"), None)
+    if question is None or not isinstance(messages[question].get("content"), str):
+        return None
+
+    def probe(text):
+        return render(dict(request, messages=[
+            *messages[:question], dict(messages[question], content=text)
+        ]))
+
+    # Probe only the template, never the model. Require the actual token sequence
+    # to agree too, including any merges across the start of the user content.
+    for i, (actual, a, b) in enumerate(zip(ids, probe("Alpha"), probe("Zulu"))):
+        if a != b:
+            return i
+        if actual != a:
+            return None
+    return None
+
+
+def instruction_tokens(profile, render):
+    """Isolate the exact side instructions following a completed assistant answer."""
+    ids = render(profile)
+    end = side_boundary(profile, ids, render)
+    if end is None:
+        raise ValueError("Missing side boundary")
+    # The fixed calibration chat contains one system, user and assistant message.
+    # A GPU save stops just before the assistant's end marker.
+    markers = [i for i, token in enumerate(ids[:end]) if token == 248046]
+    if len(markers) < 3:
+        raise ValueError("Invalid calibration chat")
+    suffix = ids[markers[2]:end]
+    if len(suffix) != 790:
+        raise ValueError("Unrecognized terminal instruction profile")
+    return suffix
+
+
+def prepare_side(cache, meter, scope, plan, suffix, cancelled):
+    """Process only a locally installed template. Never run an output head or a tool."""
+    n = plan["tokens"]
+    if (type(n) is not int or meter.max_output != 1 or len(suffix) != 790
+            or not 4 <= n <= 321024 - len(suffix) - 1):
+        raise ValueError("Invalid preparation order")
+    job = uuid.uuid4().hex
+    finish = "failed"
+    meter.authorize(n + len(suffix), 1)
+    try:
+        if cancelled(0):
+            finish = "cancelled"
+            return finish
+        try:
+            state, source = cache.for_preparation(scope, (n, plan["version"]), suffix)
+        except (FileNotFoundError, ValueError) as exc:
+            raise LookupError("Missing preparation parent") from exc
+        meter.resume(source, n)
+        meter.begin_native(job)
+        for token in suffix:
+            if cancelled(0):
+                finish = "cancelled"
+                return finish
+            state.step(token, predict=False)
+            meter.progress(state.n)
+        if cancelled(0):
+            finish = "cancelled"
+            return finish
+        cache.remember_side(state)
+        finish = "stop"
+        return finish
+    finally:
+        meter.close(job, finish, finish == "cancelled")
+
+
+def run(cache, meter, scope, kind, ids, cancelled, boundary=None):
     """Only an exact prefix can start billable work. There is no cold fallback."""
     maximum = meter.max_output
     if any(type(v) is not int or not 0 <= v < 248320 for v in ids):
@@ -45,7 +128,7 @@ def run(cache, meter, scope, kind, ids, cancelled):
     meter.authorize(len(ids), maximum)
     try:
         try:
-            state, source = cache.restore(scope, kind, ids, maximum)
+            state, source = cache.restore(scope, kind, ids, maximum, boundary)
         except (FileNotFoundError, ValueError) as exc:
             raise LookupError("GPU checkpoint unavailable") from exc
         if cancelled(0):
@@ -53,12 +136,15 @@ def run(cache, meter, scope, kind, ids, cancelled):
             return output, finish
         meter.resume(source, state.n)
         meter.begin_native(job)
+        prepared = None
         for pos in range(state.n, len(ids)):
             if cancelled(0):
                 finish = "cancelled"
                 return output, finish
             token = state.step(ids[pos], predict=pos + 1 == len(ids))
             meter.progress(pos + 1)
+            if pos + 1 == boundary and boundary < len(ids):
+                prepared = state.fork()
         while len(output) < maximum:
             if cancelled(len(output)):
                 finish = "cancelled"
@@ -74,6 +160,8 @@ def run(cache, meter, scope, kind, ids, cancelled):
         return output, finish
     finally:
         meter.close(job, finish, finish == "cancelled")
+        if finish in ("stop", "length") and prepared is not None:
+            cache.remember_side(prepared)
 
 
 class Service:
@@ -90,10 +178,18 @@ class Service:
             os.environ["PCC_CHECKPOINT_DIRECTORY"], os.environ["PCC_GPU_CATALOG"],
             Parent, Decoder, int(os.getenv("PCC_CHECKPOINT_MAX_IDLE_SECONDS", "0"))
         )
+        self.suffix = None
+        if profile := os.environ.get("PCC_SIDE_TEMPLATE"):
+            self.suffix = instruction_tokens(json.loads(Path(profile).read_text()), self.render)
+
+    def render(self, payload):
+        from serve.frontend import openai_to_messages
+
+        messages, tools, opts = openai_to_messages(payload)
+        return self.tokenizer.encode(self.template.render(messages, tools, **opts), parse_special=True)
 
     def invoke(self, body, cancelled):
         import worker_meter
-        from serve.frontend import openai_to_messages
 
         req = dict(body)
         if not str(req.get("prompt_cache_key", "")).startswith(worker_meter.PAID_PREFIX):
@@ -102,9 +198,15 @@ class Service:
         if not isinstance(meter, worker_meter.PaidMeter):
             raise ValueError("Paid meter required")
         scope, kind = verify(req, meter.tier, meter.max_output)
-        messages, tools, opts = openai_to_messages(req)
-        ids = self.tokenizer.encode(self.template.render(messages, tools, **opts), parse_special=True)
-        output, finish = run(self.cache, meter, scope, kind, ids, cancelled)
+        if "pcc_prefill" in req:
+            if kind != "automatic" or not self.suffix or req.get("stream"):
+                raise ValueError("Unsupported preparation")
+            plan = req["pcc_prefill"]
+            finish = prepare_side(self.cache, meter, scope, plan, self.suffix, cancelled)
+            return dict(answer="", reason=finish, inputs=plan["tokens"] + len(self.suffix), outputs=0)
+        ids = self.render(req)
+        boundary = side_boundary(req, ids, self.render)
+        output, finish = run(self.cache, meter, scope, kind, ids, cancelled, boundary)
         print("PCC CPU", finish, meter.counts(), flush=True)
         return dict(answer=self.tokenizer.decode(output), reason=finish,
                     inputs=len(ids), outputs=meter.accepted)

@@ -120,12 +120,13 @@ Run `./install.sh` to install the local `qtree` wrapper. It requires a configure
 | Up, Down, Enter | Select a turn and read it |
 | i | Fetch usage, measured first replies and current thread disk copies |
 | f | Fork at the selected turn and ask a question |
-| g, c | Start a GPU or CPU side question when available |
+| g, c | Start a GPU or CPU side question in a compatible read-only chat |
+| p | Review a CPU preparation for the latest completed GPU turn |
 | m, d | Mark one answer and compare another with it |
 | w | Create a separate task branch and directory from the repository’s current committed HEAD |
 | r, q | Refresh or exit |
 
-Forking leaves the original thread intact. The Git worktree starts at the current commit even if you selected an earlier chat turn. These examples use read-only turns. Generation can spend CC. The optional legacy preparation experiment (`p`) is dormant while CPUs are offline. It can process the entire prompt again. Leave it off for direct checkpoint tests.
+Forking leaves the original thread intact. The Git worktree starts at the current commit even if you selected an earlier chat turn. These examples use read-only turns. Generation can spend CC.
 
 Preview exactly which question and answer text would go to another machine with
 
@@ -177,6 +178,47 @@ The worker preserves the side conversation instructions. These can add
 hundreds of new tokens even for a one-line question. A high reuse percentage
 alone does not predict a fast reply. The CPU returns text once decoding
 finishes. Use a GPU for new chats, tool use, images, thinking and long answers.
+
+### Prepare the first terminal question in advance
+
+In Qcodex 0.174.5 or later, run `/cache` after the GPU answers. Copy the
+thread ID into a second terminal. Both of these commands show a free quote.
+
+```bash
+qcodex prepare-cpu THREAD_UUID
+qtree warm THREAD_UUID --once
+```
+
+Review the RAM price, disk price and wallet hold. To proceed, run the
+command printed with the quote. It pins the selected turn and includes
+`--max-cc`. The hold must fit within the limit. Only the measured work is
+charged. In `qtree`, pressing `p` and confirming with `y` starts one preparation
+in the background. Press `i` for the last local preparation status. Then ask
+`/btw --cpu` in the original terminal so the tool settings match.
+
+An optional watcher example for terminal chats follows. **This can spend CC.**
+
+```bash
+qtree warm THREAD_UUID --max-cc 5000 --count 2 --seconds 600 --max-input 10000
+```
+
+The watcher checks the current turn immediately, then checks for a new completed
+turn every three seconds while idle. It starts up to two preparations within ten
+minutes. It deducts each settled charge from the 5,000 CC budget before checking
+the next hold. An in-flight job can finish later. Each run has a separate budget.
+The default limits are 10,000 GPU tokens and 100,000 transcript characters.
+A watcher skips the same turn for an hour by default (`--ttl` in seconds).
+An explicit `p` confirmation can retry sooner, for example after a worker restart.
+Use `--socket PATH` to read turns from a local app server. The watcher only runs when you start it.
+
+A terminal preparation reuses the automatic GPU save on the same machine,
+evaluates 790 side instruction tokens and generates no output. The first real
+side question can also leave these instructions in RAM for siblings. A duplicate
+already in the selected CPU worker’s RAM costs 0 CC. New turns, a worker restart,
+eviction or clearing the GPU save can invalidate this reuse. Each actual question
+still has its own CC charge. For the separate read-only app-server exercise,
+`--fork-ready` sends a paid READY prompt without a CC limit. It uses different
+instructions and cannot prepare a terminal chat.
 
 The optional [CPU service](research/cpu/pcc_service.py) expects an authenticated
 [WebOS gateway](https://github.com/CC-David-CC/WebOS/tree/webos/chat-cache/scripts/webos_inference),

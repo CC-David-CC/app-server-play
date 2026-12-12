@@ -127,6 +127,8 @@ def serve(session, port, credential):
                     result = session.invoke(body, cancelled)
                 except worker_meter.InsufficientCredit:
                     return self.error(402)
+                except FileExistsError:
+                    return self.error(412)
                 except LookupError:
                     return self.error(409)
                 except (ValueError, TypeError, worker_meter.DuplicateExecution):

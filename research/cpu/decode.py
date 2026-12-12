@@ -1,5 +1,6 @@
 """Diagnostic one-token CPU continuation for a bounded Qwen4 PCC Loop profile."""
 
+import copy
 import os
 import time
 from snapshot import M, array, adapter, GGUF, lib, load, many
@@ -43,6 +44,15 @@ class AttentionPages:
             self.q = array(layer, part, "i1").reshape(cells // 4, 2, 4, 4, 64)
             self.scale = array(layer, part + 2, "e").reshape(cells // 4, 2, 4, 4, 1)
         self.tail = np.empty((1024, 2, 256), "f")
+
+    def fork(self, end):
+        if self.parent is None or not self.n <= end <= len(self):
+            raise ValueError("Expected a retained GPU parent and bounded CPU tail")
+        pages = copy.copy(self)
+        pages.tail = np.empty_like(self.tail)
+        used = end - self.n
+        pages.tail[:used] = self.tail[:used]
+        return pages
 
     def __len__(self):
         return self.n + len(self.tail)
@@ -117,6 +127,25 @@ class Decoder:
             pooled[:nblocks] = read(i, 4).reshape(-1, 128)
             self.kv.append((*buffers, pooled))
         self.closed = 248069 in self.ids
+
+    def fork(self):
+        """Share the immutable GPU pages and weights. Copy every mutable CPU buffer."""
+        if self.parent is None:
+            raise ValueError("Only a retained parent can be forked")
+        branch = copy.copy(self)
+        branch.ids = self.ids.copy()
+        branch.states = self.states.copy()
+        branch.history = self.history.copy()
+        branch.tails = self.tails.copy()
+        if hasattr(self, "hidden"):
+            branch.hidden = self.hidden.copy()
+        branch.kv = []
+        for keys, values, pool in self.kv:
+            index = np.empty_like(pool)
+            blocks = self.n // 4
+            index[:blocks] = pool[:blocks]
+            branch.kv.append((keys.fork(self.n), values.fork(self.n), index))
+        return branch
 
     def ple_step(self, h, tok):
         cfg = self.w.config

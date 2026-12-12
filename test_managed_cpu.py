@@ -10,7 +10,25 @@ from unittest.mock import Mock
 from types import SimpleNamespace
 
 from research.cpu.managed import ManagedParent
-from research.cpu.pcc_service import run, verify
+from research.cpu.pcc_service import prepare_side, run, side_boundary, verify
+
+
+class Sibling:
+    def __init__(self, parent):
+        self.parent = parent
+        self.ids = parent.copy()
+        self.n = len(self.ids)
+
+    def fork(self):
+        branch = Sibling(self.parent)
+        branch.ids = self.ids.copy()
+        branch.n = self.n
+        return branch
+
+    def step(self, token, predict=True):
+        self.ids.append(token)
+        self.n += 1
+        return 248046 if token == 111 else 111
 
 
 class ManagedTest(unittest.TestCase):
@@ -120,6 +138,75 @@ class ManagedTest(unittest.TestCase):
             with self.assertRaises((ValueError, LookupError)):
                 self.cache.restore(self.key, "automatic", ids, 12)
         self.loader.assert_not_called()
+
+    def test_side_stops_before_the_first_question(self):
+        items = [
+            dict(role="developer", content="<side_conversation>\nRules"),
+            dict(role="user", content="Side conversation boundary.\nMore rules"),
+            dict(role="system", content="Model switch"),
+        ]
+        def render(body):
+            return list("".join(m["content"] for m in body["messages"]).encode())
+        req = dict(messages=items + [dict(role="user", content="Alpha?")])
+        boundary = len(render(dict(messages=items)))
+        for _ in range(2):
+            ids = render(req)
+            self.assertEqual(side_boundary(req, ids, render), boundary)
+            self.assertIsNone(side_boundary(req, [0, *ids[1:]], render))
+            req["messages"].extend([
+                dict(role="assistant", content="Answer"),
+                dict(role="user", content="Follow up"),
+            ])
+        self.assertIsNone(side_boundary(dict(messages=items), [], render))
+        self.assertIsNone(side_boundary(dict(messages=items[1:]), [], render))
+
+    def test_side_uses_authorized_prefix_without_reusing_questions(self):
+        self.cache.decoder = Sibling
+        def ask(question, instructions=(5, 6)):
+            meter = Mock(max_output=12)
+            ids = [1, 2, 3, 4, *instructions, question]
+            output, finish = run(self.cache, meter, self.key, "automatic", ids, lambda _: False, 6)
+            self.assertEqual((output, finish), ([111], "stop"))
+            self.assertEqual(self.cache.retained[2].ids, ids[:6])
+            return meter.resume.call_args.args
+        self.assertEqual(ask(7), ("local_disk", 4))
+        self.assertEqual(ask(8), ("host_ram", 6))
+        self.assertEqual(ask(9), ("host_ram", 6))
+        self.assertEqual(ask(7, (5, 10)), ("host_ram", 4))
+        self.slot.write_bytes(b"1234")
+        self.assertEqual(ask(8, (5, 10)), ("local_disk", 4))
+        self.slot.unlink()
+        with self.assertRaises(LookupError):
+            ask(8)
+        self.assertIsNone(self.cache.retained)
+
+    def test_cancel_discards_partial_side(self):
+        self.cache.decoder = Sibling
+        ids = [1, 2, 3, 4, 5, 6, 7]
+        result, reason = run(self.cache, Mock(max_output=12), self.key, "automatic",
+                             ids, lambda count: count > 0, 6)
+        self.assertEqual(reason, "cancelled")
+        self.assertIsNone(self.cache.retained[2])
+
+    def test_explicit_preparation_never_decodes_or_replays(self):
+        self.cache.decoder = Sibling
+        info = self.slot.stat()
+        plan = dict(tokens=4, version=f"{info.st_dev}-{info.st_ino}-{info.st_ctime_ns}-{info.st_size}")
+        meter = Mock(max_output=1)
+        suffix = [10] * 790
+        self.assertEqual(prepare_side(self.cache, meter, self.key, plan, suffix, lambda _: False), "stop")
+        meter.authorize.assert_called_once_with(794, 1)
+        meter.accepted_token.assert_not_called()
+        meter.resume.assert_called_once_with("local_disk", 4)
+        meter.progress.assert_called_with(794)
+        with self.assertRaises(FileExistsError):
+            prepare_side(self.cache, meter, self.key, plan, suffix, lambda _: False)
+        state, source = self.cache.restore(self.key, "automatic", [1, 2, 3, 4, *suffix, 7], 128, 794)
+        self.assertEqual((state.n, source), (794, "host_ram"))
+        self.slot.write_bytes(b"1234")
+        with self.assertRaises(LookupError):
+            prepare_side(self.cache, meter, self.key, plan, suffix, lambda _: False)
+        self.assertIsNone(self.cache.retained)
 
 class SaveTest(unittest.TestCase):
     def test_private_pool_replacement_eviction_and_failure(self):

@@ -39,3 +39,23 @@ def preparation(parent, answer, target_instructions):
             dict(role="user", content="Prepare"),
         ],
     )
+
+
+def terminal_profile(instructions):
+    """Synthetic input for extracting the terminal's common CPU side instructions."""
+    profile = preparation(
+        dict(model="qwen4-llm-49-gpu", messages=[dict(role="user", content="start")]),
+        "READY",
+        instructions,
+    )
+    profile["chat_template_kwargs"] = dict(
+        enable_thinking=False, reasoning_effort="off", preserve_thinking=True
+    )
+    return profile
+
+
+if __name__ == "__main__":
+    import qcodex
+
+    models = qcodex.catalog_payload(qcodex.load_registry()["models"])["models"]
+    print(json.dumps(terminal_profile(models[0]["base_instructions"])))

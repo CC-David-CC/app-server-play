@@ -35,3 +35,28 @@ The [PCC checkpoint experiments](https://github.com/CC-David-CC/Private_Context_
 describe compatibility and benchmark conditions. Reader compatibility and
 worker availability are separate. Never submit a file supplied by an untrusted
 client to the native decoder.
+
+
+## Preparing terminal CPU side questions
+
+Generate the synthetic calibration input with the matching Qcodex launcher
+source. The command reads the local model catalog and needs no login.
+
+```bash
+PYTHONPATH=/path/to/codex/qcodex python3 -m research.meter.prepare > /path/to/side-template.json
+```
+
+Set `PCC_SIDE_TEMPLATE` on the CPU service to that file. The worker renders it
+once at startup. It requires the expected 790-token suffix. Only the suffix
+after the assistant answer and before the new question is retained. The paid
+preparation checks the owner, file identity, turn and token count through the
+gateway and worker. On each real question the worker compares the exact input IDs
+and forks the mutable CPU buffers before it decodes. If the side instructions
+differ, only a verified GPU parent can still be used. Missing or changed
+parents cannot trigger a full prompt replay.
+
+Run `python3 research/cpu/check_fork.py` with `D` set to the trusted native
+fixture directory containing `prefix.slot`, `8326.json` and `8328.json`. Two sibling
+branches must match independent CPU decodes byte for byte and leave the
+prepared parent unchanged. This checks CPU fork isolation. The GPU and CPU
+can still make different floating-point decisions.

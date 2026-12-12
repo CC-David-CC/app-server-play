@@ -4,7 +4,8 @@ import json
 import sqlite3
 import time
 from contextlib import closing, contextmanager
-from fleet import ROOT, receipt, metrics
+
+from fleet import ROOT, metrics, receipt
 
 
 @contextmanager
@@ -93,7 +94,8 @@ def recommend(thread, turn):
     result = []
     for model, state, started, cc in warm:
         result.append(
-            f"{model} preparation {state}, started {int(time.time() - started)}s ago, {cc} CC"
+            f"{model} preparation {state}, started {int(time.time() - started)}s ago"
+            + (f", {cc} CC" if cc is not None else "")
         )
     seen = {}
     for (raw,) in rows:
@@ -107,6 +109,12 @@ def recommend(thread, turn):
             result.append(
                 f"{label} measured here: {name} ({r['elapsed_ms'] / 1000:.2f}s, {r['cc']} CC)"
             )
+    elif any(state == "completed" for _, state, _, _ in warm):
+        result.append(
+            "Try CPU for a short text question if this is still the latest GPU save."
+        )
+    elif any(state == "running" for _, state, _, _ in warm):
+        result.append("Wait for preparation to finish before asking the CPU.")
     else:
         result.append("No measured child answers yet. For a cold start, try GPU.")
     return "\n".join(
