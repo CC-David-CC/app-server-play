@@ -141,6 +141,9 @@ Press `f` on the saved CPU answer to ask a short follow-up on its own fork
 while the original GPU turn is still current and its checkpoint is available.
 Press `g` to ask the GPU about a CPU answer. A GPU return can reread part of
 the conversation and has its own charge. Check the receipt using `i`.
+If a receipt is delayed, qtree retries the lookup. You can still read a
+completed answer while its charge is unconfirmed. Press `i` on the new
+branch to check again without submitting another paid question.
 
 For an older GPU turn, press `f` to start a separate paid GPU branch there.
 Check its automatic save with `i` before asking the CPU. Selecting an older

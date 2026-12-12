@@ -12,7 +12,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from cache_status import status as cache_status
-from fleet import QCODEX, branch, helper, read_thread, run, session
+from fleet import QCODEX, ReceiptPending, branch, helper, read_thread, run, session
 from journal import index, recommend, summary, usage
 from warm import cost, quote
 
@@ -177,7 +177,13 @@ async def ask(c, t, turn, choice, query, folder=None):
         terminal_cpu=terminal_cpu,
     )
     tid, answer = await run(c, child, query)
-    row = await usage(child, tid)
+    try:
+        row = await usage(child, tid)
+    except ReceiptPending:
+        return child, answer, (
+            "Answer saved. Worker and CC unconfirmed. Press i on this branch to check again."
+            f"\n{child} / {tid}"
+        )
     if row["workers"] != [model]:
         raise RuntimeError("Unexpected worker receipt")
     return child, answer, summary(row)

@@ -9,6 +9,59 @@ import workspace
 
 
 class TerminalFork(IsolatedAsyncioTestCase):
+    async def test_transient_receipt_errors_only_repeat_the_read(self):
+        row = dict(thread="child", turn="answer", pending=0, scope="turn")
+        errors = [
+            RuntimeError(f"qcodex: Turn receipt unavailable (HTTP {code}).")
+            for code in (502, 503, 504, 404)
+        ]
+        with (
+            patch.object(fleet, "helper", side_effect=errors + [dict(row, pending=1), row]) as get,
+            patch.object(fleet.asyncio, "sleep"),
+        ):
+            self.assertEqual(await fleet.receipt("child", "answer"), row)
+        self.assertEqual(get.await_count, 6)
+        for request in get.await_args_list:
+            self.assertEqual(
+                request.args, ("turn-usage", "--thread", "child", "--turn", "answer")
+            )
+
+    async def test_receipt_errors_do_not_hide_wrong_identity_or_denied_access(self):
+        with patch.object(
+            fleet, "helper",
+            side_effect=[
+                RuntimeError("qcodex: Turn receipt unavailable (HTTP 403)."),
+                dict(thread="child", turn="another", pending=0, scope="turn"),
+            ],
+        ) as get:
+            with self.assertRaisesRegex(RuntimeError, "403"):
+                await fleet.receipt("child", "answer")
+            with self.assertRaisesRegex(RuntimeError, "Mismatched"):
+                await fleet.receipt("child", "answer")
+        self.assertEqual(get.await_count, 2)
+
+    async def test_delayed_billing_keeps_the_answer_without_replaying_the_prompt(self):
+        t = dict(id="parent", model="qwen4-test-cpu", cwd=".")
+        anchor = dict(status="completed", id="old")
+        with (
+            patch.object(workspace, "helper", return_value=[dict(id=t["model"])]),
+            patch.object(workspace, "branch", return_value="child") as fork,
+            patch.object(workspace, "run", return_value=("tid", "PEAR")) as paid,
+            patch.object(workspace, "usage", fleet.receipt),
+            patch.object(fleet.asyncio, "sleep"),
+            patch.object(
+                fleet, "helper",
+                side_effect=RuntimeError("qcodex: Turn receipt unavailable (HTTP 502)."),
+            ) as get,
+        ):
+            child, answer, status = await workspace.ask(None, t, anchor, "fork", "Code?")
+        self.assertEqual((child, answer), ("child", "PEAR"))
+        self.assertIn("unconfirmed", status)
+        self.assertIn("child / tid", status)
+        self.assertEqual(get.await_count, 12)
+        fork.assert_awaited_once()
+        paid.assert_awaited_once_with(None, "child", "Code?")
+
     async def test_only_the_explicit_side_branch_requests_the_saved_header(self):
         c = AsyncMock()
         started = {

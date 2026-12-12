@@ -18,20 +18,30 @@ async def helper(*args):
     return json.loads(out)
 
 
+class ReceiptPending(RuntimeError):
+    """The exact turn has no confirmed usage yet."""
+
+
 async def receipt(thread, turn):
+    # Only poll the read-only receipt endpoint. Replaying a prompt spends CC.
+    transient = tuple(f"Turn receipt unavailable (HTTP {code})."
+                      for code in (404, 502, 503, 504))
     for attempt in range(12):
         try:
             row = await helper("turn-usage", "--thread", thread, "--turn", turn)
         except RuntimeError as exc:
-            if "404" not in str(exc) or attempt == 11:
+            if not str(exc).endswith(transient):
                 raise
+            if attempt == 11:
+                raise ReceiptPending(str(exc)) from exc
         else:
             if row["thread"] != thread or row["turn"] != turn or row["scope"] != "turn":
                 raise RuntimeError("Mismatched turn identity")
             if row["pending"] == 0:
                 return row
-        await asyncio.sleep(.5)
-    raise RuntimeError("Waiting for settlement")
+        if attempt < 11:
+            await asyncio.sleep(.5)
+    raise ReceiptPending("Waiting for settlement")
 
 
 def metrics(row):
