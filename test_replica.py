@@ -46,6 +46,32 @@ class TestTransfer(unittest.TestCase):
     def receive(self):
         return self.service.receive(self.p, io.BytesIO(self.data))["version"]
 
+    def test_pin_survives_replacement_shared_release_and_expiry(self):
+        stamp = self.receive()
+        pin = dict(self.p, version=stamp, expires=int(time.time())+90)
+        self.service.pin(pin)
+        second = dict(pin, job=str(uuid.uuid4()))
+        self.service.pin(second)
+        self.assertEqual(len(list(self.pool.glob(".pcc-pin-*.slot"))), 1)
+        self.path.unlink()
+        self.path.write_bytes(b"different")
+        self.service.pin(pin, release=True)
+        path, n, profile = self.service.pinned(self.scope, stamp)
+        self.assertEqual((path.read_bytes(),n,profile), (self.data,137,"cuda"))
+        with patch("time.time", return_value=pin["expires"]+1):
+            self.service.collect()
+        self.assertFalse(path.exists())
+        self.assertIsNone(self.service.pinned(self.scope, stamp))
+        self.assertEqual(self.path.read_bytes(), b"different")
+
+    def test_pin_fails_closed(self):
+        stamp = self.receive()
+        pin = dict(self.p, version=stamp, expires=int(time.time())+60)
+        for change in (dict(expires=0),dict(version="wrong"),dict(profile="p4"),dict(tokens=5)):
+            with self.assertRaises(ValueError):
+                self.service.pin(dict(pin,**change))
+        self.assertFalse(list(self.pool.glob(".pcc-pin-*.slot")))
+
     def test_delivery_recovery_and_exact_removal(self):
         stamp = self.receive()
         self.assertEqual(self.cache.entry(self.scope, "automatic"), (self.path,137))

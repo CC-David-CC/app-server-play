@@ -50,13 +50,17 @@ def save(engine, target, budget, floor):
             temporary.chmod(0o600)
             older = []
             for path in directory.iterdir():
-                if path != target and match.fullmatch(path.name):
+                if re.fullmatch(r"\.pcc-pin-[0-9a-f]{64}\.slot", path.name):
+                    size += path.lstat().st_size
+                elif path != target and match.fullmatch(path.name):
                     info = path.lstat()
                     if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
                             or info.st_nlink != 1):
                         raise ValueError("Invalid checkpoint")
                     older.append((info.st_mtime_ns, path, info.st_size))
                     size += info.st_size
+            if size - sum(x[2] for x in older) > budget:
+                raise ValueError("Active jobs need the checkpoint space")
             for _, path, count in sorted(older):
                 if size <= budget:
                     break

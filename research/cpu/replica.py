@@ -81,6 +81,9 @@ class Replicas:
             db.execute("""CREATE TABLE IF NOT EXISTS replica(
                 scope TEXT PRIMARY KEY, plan TEXT NOT NULL, version TEXT,
                 removed INTEGER NOT NULL DEFAULT 0)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS pin(
+                job TEXT PRIMARY KEY, scope TEXT NOT NULL, original TEXT NOT NULL, name TEXT NOT NULL,
+                stamp TEXT NOT NULL, profile TEXT NOT NULL, tokens INTEGER NOT NULL, expires INTEGER NOT NULL)""")
             yield db
 
     def local(self, scope):
@@ -216,7 +219,87 @@ class Replicas:
                     return {"present": False, "removed": info.st_size}
                 return {"present": True}
 
-    def handle(self, handler, worker_meter):
+    def sweep(self, db):
+        """Under the pool and import locks, reclaim expired or interrupted snapshots."""
+        db.execute("DELETE FROM pin WHERE expires<=?",(int(time.time()),))
+        live = {r[0] for r in db.execute("SELECT DISTINCT name FROM pin")}
+        for path in self.pool.glob(".pcc-pin-*.slot"):
+            if path.name not in live:
+                private(path.lstat())
+                path.unlink()
+
+    def collect(self):
+        if not self.index.exists():
+            return
+        with self.lock(), self.lock(pool=True), self.database() as db:
+            self.sweep(db)
+
+    def pin(self, p, release=False):
+        """A private immutable generation shared by jobs for at most 30 minutes."""
+        scope, job, original = p["scope"], p["job"], p["version"]
+        check(str(uuid.UUID(job)) == job and HEX.fullmatch(scope))
+        name = ".pcc-pin-" + hashlib.sha256((scope + "/" + original).encode()).hexdigest() + ".slot"
+        path = self.pool / name
+        with self.lock(), self.lock(pool=True) as fd, self.database() as db:
+            if release:
+                db.execute("DELETE FROM pin WHERE job=? AND name=?", (job,name))
+                self.sweep(db)
+                return {"released":True}
+            self.sweep(db)
+            check(int(time.time()) < p["expires"] <= int(time.time()) + 1860)
+            existing = db.execute("SELECT name FROM pin WHERE job=?", (job,)).fetchone()
+            check(not existing or existing[0] == name)
+            row = db.execute("SELECT stamp,profile,tokens FROM pin WHERE name=? LIMIT 1",
+                             (name,)).fetchone()
+            if row:
+                private(path.lstat())
+                check(row == (version(path.lstat()),p["profile"],p["tokens"]))
+            else:
+                try:
+                    source, n = self.cache.entry(scope,"automatic",original=True)
+                    profile = self.profile
+                except LookupError:
+                    source, n, profile = self.local(scope)
+                info = source.lstat()
+                private(info)
+                check(version(info) == original and n == p["tokens"] and profile == p["profile"]
+                      and info.st_size == p["bytes"])
+                check(not self.cache.max_idle or time.time() - info.st_mtime < self.cache.max_idle)
+                self.capacity(info.st_size)
+                try:
+                    with source.open("rb") as src, path.open("xb") as dst:
+                        os.fchmod(dst.fileno(), 0o600)
+                        check(version(os.fstat(src.fileno())) == original)
+                        shutil.copyfileobj(src,dst,CHUNK)
+                        dst.flush()
+                        os.fsync(dst.fileno())
+                        check(version(os.fstat(src.fileno())) == original)
+                    check(path.stat().st_size == info.st_size)
+                    self.capacity(0, staged=True)
+                    os.fsync(fd)
+                except BaseException:
+                    path.unlink(missing_ok=True)
+                    raise
+            db.execute("INSERT OR IGNORE INTO pin VALUES (?,?,?,?,?,?,?,?)",
+                       (job,scope,original,name,version(path.lstat()),p["profile"],p["tokens"],p["expires"]))
+            return {"protected":True}
+
+    def pinned(self, scope, expected):
+        if not self.index.exists():
+            return None
+        with self.database() as db:
+            row = db.execute("SELECT name,stamp,tokens,profile FROM pin WHERE scope=? AND original=? "
+                             "AND expires>? LIMIT 1", (scope,expected,int(time.time()))).fetchone()
+        if not row:
+            return None
+        name,stamp,n,profile = row
+        check(re.fullmatch(r"\.pcc-pin-[0-9a-f]{64}\.slot",name))
+        path = self.pool / name
+        private(path.lstat())
+        check(version(path.lstat()) == stamp)
+        return path,n,profile
+
+    def handle(self, handler, worker_meter, *, pins=False, status_only=False):
         handler.close_connection = True
         try:
             raw = handler.headers.get("PCC-Transfer", "")
@@ -224,6 +307,9 @@ class Replicas:
             check(0 < len(raw) <= 2048 and HEX.fullmatch(mac))
             check(hmac.compare_digest(mac, worker_meter.sign(self.key, "pcc-transfer-v1", raw)))
             issued, nonce, op, p, expected = json.loads(raw)
+            if status_only and op != "status":
+                return handler.error(429)
+            check(pins == (op in ("pin", "unpin")))
             check(abs(time.time() - issued) <= 30 and HEX.fullmatch(nonce))
             check(isinstance(p, dict) and HEX.fullmatch(p["scope"]))
             check(p["profile"] in PROFILES and type(p["tokens"]) is int and 4 <= p["tokens"] <= 321024)
@@ -231,7 +317,10 @@ class Replicas:
             length = str(p["bytes"] if op == "receive" else 0)
             check(handler.headers.get_all("Content-Length") == [length]
                   and not handler.headers.get_all("Transfer-Encoding"))
-            if op in ("export", "describe"):
+            if op in ("pin","unpin"):
+                check(re.fullmatch(r"[0-9]+-[0-9]+-[0-9]+-[0-9]+", p["version"]))
+                result = self.pin(p, op == "unpin")
+            elif op in ("export", "describe"):
                 check(re.fullmatch(r"[0-9]+-[0-9]+-[0-9]+-[0-9]+", p["version"]))
                 if op == "export":
                     return self.export(p, handler)

@@ -143,7 +143,19 @@ class ManagedParent:
         try:
             private(os.fstat(fd), directory=True)
             fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            path, n = self.entry(scope, kind)
+            wanted = branch.version if branch else (expected[1] if expected else None)
+            pinned = None
+            try:
+                path, n = self.entry(scope, kind)
+                original = path.lstat()
+                if wanted and wanted != f"{original.st_dev}-{original.st_ino}-{original.st_ctime_ns}-{original.st_size}":
+                    raise LookupError("Checkpoint changed")
+            except (FileNotFoundError, LookupError):
+                if self.imports and wanted and kind == "automatic":
+                    pinned = self.imports.pinned(scope, wanted)
+                if not pinned:
+                    raise
+                path,n,profile = pinned
             capacity = BRANCH_CAPACITY if branch else 1024
             offset = branch.tokens if branch else 0
             if expected is None and not 1 <= offset + len(ids) - n <= capacity - maximum:
@@ -151,6 +163,8 @@ class ManagedParent:
             info = path.lstat()
             private(info)
             version = f"{info.st_dev}-{info.st_ino}-{info.st_ctime_ns}-{info.st_size}"
+            if pinned:
+                version = wanted
             if (expected is not None and expected != (n, version)
                     or branch and (branch.tokens, branch.version) != (n, version)):
                 raise LookupError("The GPU checkpoint changed before preparation")
@@ -161,6 +175,8 @@ class ManagedParent:
             hot = self.retained is not None and stamp == self.retained[0]
             if hot:
                 parent = self.retained[1]
+            elif pinned:
+                parent = self.loader(path, profile=profile)
             elif self.imports and kind == "automatic":
                 try:
                     self.entry(scope, kind, original=True)

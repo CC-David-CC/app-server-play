@@ -89,9 +89,14 @@ def serve(session, port, credential):
             auth = self.headers.get_all("Authorization", [])
             if len(auth) != 1 or not hmac.compare_digest(auth[0].encode(), key):
                 return self.error(401)
+            if self.path == "/internal/pcc-pin" and getattr(session, "replicas", None):
+                # File-only operations use pool locks, never the native reader.
+                return session.replicas.handle(self, worker_meter, pins=True)
             if self.path == "/internal/pcc-transfer" and getattr(session, "replicas", None):
                 if not busy.acquire(False):
-                    return self.error(429)
+                    # Other readers on this host can serve a delivered copy
+                    # while the first slot is decoding. Only inspect metadata.
+                    return session.replicas.handle(self, worker_meter, status_only=True)
                 try:
                     return session.replicas.handle(self, worker_meter)
                 finally:

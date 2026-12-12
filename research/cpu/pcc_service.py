@@ -305,7 +305,13 @@ def main():
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     with serve(service, int(os.environ["PCC_CPU_PORT"]), credential):
         print("PCC CPU ready", slot, flush=True)
-        stop.wait()
+        import sqlite3
+        while not stop.wait(60):
+            if hasattr(service, "replicas"):
+                try:
+                    service.replicas.collect()
+                except (OSError, ValueError, sqlite3.Error):
+                    print("Checkpoint cleanup deferred", flush=True)
 
 
 if __name__ == "__main__":
